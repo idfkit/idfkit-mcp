@@ -27,11 +27,15 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class BaselineConfig:
-    """``eval/baseline.toml`` (FR-042c)."""
+    """``eval/baseline.toml`` (FR-042c).
+
+    ``feature_off`` names no revision: the baseline is the treatment's own server with the feature switched off.
+    ``pre_feature`` names the idfkit-mcp revision before the feature and the idfkit level it pins.
+    """
 
     kind: BaselineKind
-    idfkit_mcp_sha: str
-    idfkit: str
+    idfkit_mcp_sha: str = ""
+    idfkit: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,8 +87,18 @@ def load_toml(path: Path) -> dict[str, object]:
 def load_baseline(path: Path) -> BaselineConfig:
     data = load_toml(path)
     kind = _str(data, "kind", path)
-    if kind not in ("pre_feature", "other"):
-        raise ConfigError(f"{path}: kind must be 'pre_feature' or 'other', got {kind!r}")
+    if kind == "feature_off":
+        for key in ("idfkit_mcp_sha", "idfkit"):
+            if key in data:
+                raise ConfigError(
+                    f"{path}: kind 'feature_off' runs the treatment's own checkout and lock file; remove {key}"
+                )
+        return BaselineConfig(kind="feature_off")
+    if kind != "pre_feature":
+        raise ConfigError(
+            f"{path}: kind must be 'feature_off' or 'pre_feature', got {kind!r} "
+            "(a baseline of kind 'other' is given as --baseline \"<command>\")"
+        )
     idfkit = _str(data, "idfkit", path)
     if not idfkit.startswith("idfkit=="):
         raise ConfigError(f"{path}: idfkit must be an exact pin 'idfkit==X', got {idfkit!r}")

@@ -1,10 +1,16 @@
 """The two conditions' servers (FR-042c, research R-13; task T066).
 
-- **Baseline, pre-feature** (``eval/baseline.toml``): a ``git worktree`` of ``idfkit_mcp_sha`` in a temporary
-  directory, run as ``uv run --project <worktree> --with <idfkit pin> idfkit-mcp``. The worktree is removed when
-  the run ends (``Conditions.close``, or the ``build_conditions`` context manager).
+- **Baseline, feature off** (``eval/baseline.toml``, the default): the treatment command again, with
+  ``IDFKIT_MCP_MODEL_GRAPH=off`` in the server's environment (``src/idfkit_mcp/feature.py``). No worktree and no
+  idfkit pin: both conditions run one checkout and one lock file and differ only by the feature. This is the only
+  baseline whose run may decide SC-009.
+- **Baseline, pre-feature** (``eval/baseline_pre_feature.toml``): a ``git worktree`` of ``idfkit_mcp_sha`` in a
+  temporary directory, run as ``uv run --project <worktree> --with <idfkit pin> idfkit-mcp``. The worktree is
+  removed when the run ends (``Conditions.close``, or the ``build_conditions`` context manager). It measures the
+  feature plus everything else that changed since that revision, so it is reported and decides nothing.
 - **Baseline, other** (``--baseline "<command>"``): that command; the run records ``baseline_kind = "other"``.
-- **Treatment** (``--treatment "<command>"``): that command.
+- **Treatment** (``--treatment "<command>"``): that command, with ``IDFKIT_MCP_MODEL_GRAPH=on`` set explicitly so
+  that a value inherited from the maintainer's shell cannot switch the treatment off.
 
 The agent runs in a per-task working directory, and so does the server it starts: MCP stdio configurations carry no
 working directory. A ``uv run`` command that names no project (``uv run idfkit-mcp``) would then look for one in
@@ -32,6 +38,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 """The idfkit-mcp checkout the harness runs from: the treatment's project."""
 
 _PROJECT_OPTIONS = ("--project", "--directory")
+
+MODEL_GRAPH_ENV = "IDFKIT_MCP_MODEL_GRAPH"
+"""The server's feature switch (``idfkit_mcp.feature.ENV_VAR``; a test keeps the two names equal)."""
 
 
 @dataclass
@@ -73,6 +82,11 @@ def anchor_uv_command(argv: Sequence[str], project: Path) -> list[str]:
         if not named:
             return [items[0], "run", "--project", str(project), *items[2:]]
     return items
+
+
+def feature_off_server(treatment: ServerCommand) -> ServerCommand:
+    """The feature-off baseline: the treatment's command and environment, with the feature switched off."""
+    return ServerCommand(argv=list(treatment.argv), env={**treatment.env, MODEL_GRAPH_ENV: "off"})
 
 
 def baseline_server(worktree: Path, idfkit_pin: str, *, env: Mapping[str, str] | None = None) -> ServerCommand:
@@ -133,7 +147,7 @@ def build_conditions(
     warm: bool = True,
 ) -> Iterator[Conditions]:
     """Build both conditions' servers for the length of the ``with`` block, then remove the baseline worktree."""
-    treatment = parse_command(treatment_command, project=repo, env=env)
+    treatment = parse_command(treatment_command, project=repo, env={**(env or {}), MODEL_GRAPH_ENV: "on"})
     conditions = Conditions(
         treatment=treatment,
         baseline=None,
@@ -146,6 +160,8 @@ def build_conditions(
         if not ablation:
             if baseline_command is not None:
                 conditions.baseline = parse_command(baseline_command, project=repo, env=env)
+            elif baseline is not None and baseline.kind == "feature_off":
+                conditions.baseline = feature_off_server(treatment)
             elif baseline is not None:
                 parent = Path(tempfile.mkdtemp(prefix="idfkit-eval-baseline-"))
                 worktree = add_worktree(repo, baseline.idfkit_mcp_sha, parent)

@@ -15,7 +15,9 @@ not define, it is added here and named in the docstring of the class that carrie
 - ``EvaluationRun`` adds ``finished_at`` (the contract's run.json records "timestamps") and ``held_out_invalid``
   (the contract's rule: an invalid held-out fault "is recorded as ``held_out_invalid``"); ``ablation`` is derived
   from ``disallowed_tools``. It also records the server commands of both conditions (``baseline_command``,
-  ``treatment_command``), since a ``baseline_kind="other"`` run has no baseline SHA.
+  ``treatment_command``), since only a ``baseline_kind="pre_feature"`` run has a baseline SHA, and ``provenance``:
+  what each condition's server was (command, environment, idfkit, tools) and the agent and EnergyPlus versions,
+  collected by ``eval.provenance`` when the run starts.
 - ``TaskOutcome.first_edit_correct`` is the baseline's side of SC-009a (research R-37): for fault tasks, whether
   the agent's first model-changing tool call targeted an object in the fault's scope. The baseline never calls
   ``diagnose_symptom``, so "changed a wrong object first" is what its "changed a wrong top candidate" is compared
@@ -41,7 +43,11 @@ TaskKind = Literal["fault", "control", "authoring", "question"]
 SpecKind = Literal["control", "authoring", "question"]
 Condition = Literal["baseline", "treatment", "ablation"]
 VerifiedBy = Literal["check", "simulation", "answer_key", "skipped"]
-BaselineKind = Literal["pre_feature", "other"]
+BaselineKind = Literal["feature_off", "pre_feature", "other"]
+DECIDING_BASELINE_KIND: BaselineKind = "feature_off"
+"""The one baseline kind whose run may decide SC-009: the treatment's own checkout and lock file with the feature
+switched off (``IDFKIT_MCP_MODEL_GRAPH=off``), so the conditions differ only by the feature. ``pre_feature`` (an
+old revision with an old idfkit: the feature plus everything else that changed) and ``other`` are reported only."""
 Metric = Literal[
     "fix_rate", "tool_calls", "response_tokens", "unwanted_changes", "false_fix_rate", "wrong_top_candidate_rate"
 ]
@@ -248,6 +254,11 @@ class TaskOutcome:
         )
 
 
+def can_decide_gate(baseline_kind: BaselineKind, *, ablation: bool) -> bool:
+    """Whether a run may decide SC-009: only a ``feature_off`` baseline, and never an ablation run."""
+    return baseline_kind == DECIDING_BASELINE_KIND and not ablation
+
+
 @dataclass(frozen=True)
 class EvaluationRun:
     """One evaluation run (``run.json``; the outcomes are written to ``outcomes.jsonl``)."""
@@ -269,6 +280,7 @@ class EvaluationRun:
     held_out_invalid: list[str] = field(default_factory=list[str])
     baseline_command: str | None = None
     treatment_command: str | None = None
+    provenance: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         _check_literal(self.baseline_kind, BaselineKind, "EvaluationRun.baseline_kind")
@@ -279,6 +291,11 @@ class EvaluationRun:
     def ablation(self) -> bool:
         """Ablation runs disallow tools on the agent side (R-31) and never decide SC-009."""
         return bool(self.disallowed_tools)
+
+    @property
+    def decides_gate(self) -> bool:
+        """Whether this run may decide SC-009 (``can_decide_gate``)."""
+        return can_decide_gate(self.baseline_kind, ablation=self.ablation)
 
     def to_dict(self, *, include_outcomes: bool = False) -> dict[str, object]:
         data = asdict(self)
@@ -307,6 +324,7 @@ class EvaluationRun:
             held_out_invalid=_str_list(data, "held_out_invalid") if "held_out_invalid" in data else [],
             baseline_command=_opt(data, "baseline_command", str),
             treatment_command=_opt(data, "treatment_command", str),
+            provenance=_opt_object(data, "provenance"),
         )
 
 
@@ -405,6 +423,15 @@ def _opt(data: Mapping[str, object], key: str, kind: type[_T]) -> _T | None:
     if data.get(key) is None:
         return None
     return _req(data, key, kind)
+
+
+def _opt_object(data: Mapping[str, object], key: str) -> dict[str, object] | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError(f"{key} must be an object, got {type(value).__name__}")
+    return cast("dict[str, object]", value)
 
 
 def _str_list(data: Mapping[str, object], key: str) -> list[str]:

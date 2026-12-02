@@ -65,6 +65,7 @@ from eval.model import (
     save_run,
 )
 from eval.parsers import ParsedTranscript, Parser, get_parser
+from eval.provenance import collect as collect_provenance
 from eval.registry import PlannedTask, Registry, Selection
 from eval.report import write_summary
 from eval.runner import ServerCommand, build_argv, run_agent, write_mcp_config
@@ -168,6 +169,7 @@ def execute_run(config: RunConfig, plan: Sequence[PlannedTask]) -> int:
                 held_out_invalid=config.held_out_invalid,
                 baseline_command=conditions.baseline.display() if conditions.baseline is not None else None,
                 treatment_command=conditions.treatment.display(),
+                provenance=collect_provenance(config, conditions),
             )
             if conditions.baseline is not None:
                 arms: list[tuple[Condition, ServerCommand, list[str]]] = [

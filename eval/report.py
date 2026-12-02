@@ -17,6 +17,7 @@ from __future__ import annotations
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 from eval.model import Comparison, Condition, EvaluationRun, Metric, TaskOutcome, split_task_id
 from eval.parsers import NEW_TOOLS
@@ -33,7 +34,7 @@ _CLAUSES = (
     ("no_more_unwanted_changes", "no increase in unwanted changes"),
     ("no_more_false_fixes", "no increase in false fixes on controls"),
     ("wrong_top_candidate_ok", "SC-009a: wrong top-candidate edits not above the baseline's wrong first edits"),
-    ("valid", "valid: pre-feature baseline, not an ablation"),
+    ("valid", "valid: feature-off baseline (same checkout and lock file), not an ablation"),
     ("passes", "passes"),
 )
 
@@ -138,7 +139,7 @@ def _facts(run: EvaluationRun) -> list[str]:
         ("runner", f"`{run.runner_command}`"),
         ("model", run.model_identifier),
         ("baseline kind", run.baseline_kind),
-        ("baseline revision", f"{run.baseline_sha or '-'} with {run.baseline_idfkit or '-'}"),
+        ("baseline revision", _baseline_revision(run)),
         ("baseline command", f"`{run.baseline_command}`" if run.baseline_command else "-"),
         ("treatment revision", run.treatment_revision),
         ("treatment command", f"`{run.treatment_command}`" if run.treatment_command else "-"),
@@ -148,8 +149,63 @@ def _facts(run: EvaluationRun) -> list[str]:
         ("held-out invalid", ", ".join(run.held_out_invalid) or "none"),
     ]
     lines += [f"- {name}: {value}" for name, value in facts]
-    if run.baseline_kind != "pre_feature" or run.ablation:
-        lines += ["", "This run cannot decide SC-009: its verdict is reported but marked not valid."]
+    lines += _provenance(run)
+    if not run.decides_gate:
+        lines += ["", f"This run cannot decide SC-009: {_NOT_DECIDING[_why_not(run)]}"]
+    lines.append("")
+    return lines
+
+
+_NOT_DECIDING = {
+    "ablation": "it is an ablation run. Its verdict is reported but marked not valid.",
+    "pre_feature": (
+        "its baseline is the server before the feature with the idfkit it pinned, so the conditions differ by "
+        "the feature plus everything else that changed. Its verdict is reported but marked not valid; only a "
+        "feature-off baseline (eval/baseline.toml) decides."
+    ),
+    "other": (
+        "its baseline is another server (--baseline). Its verdict is reported but marked not valid; only a "
+        "feature-off baseline (eval/baseline.toml) decides."
+    ),
+}
+
+
+def _why_not(run: EvaluationRun) -> str:
+    return "ablation" if run.ablation else run.baseline_kind
+
+
+def _baseline_revision(run: EvaluationRun) -> str:
+    if run.baseline_kind == "feature_off":
+        return f"{run.treatment_revision}, the treatment's checkout and lock file, with IDFKIT_MCP_MODEL_GRAPH=off"
+    return f"{run.baseline_sha or '-'} with {run.baseline_idfkit or '-'}"
+
+
+def _provenance(run: EvaluationRun) -> list[str]:
+    """What each condition's server was, from ``run.json``'s ``provenance`` (absent in runs made before it)."""
+    data = run.provenance
+    if not data:
+        return []
+    lines: list[str] = []
+    arms = data.get("arms")
+    for name, arm in cast("dict[str, dict[str, object]]", arms).items() if isinstance(arms, dict) else ():
+        idfkit = cast("dict[str, object]", arm.get("idfkit") or {})
+        env = cast("dict[str, str]", arm.get("env") or {})
+        shown_env = " ".join(f"{key}={value}" for key, value in sorted(env.items())) or "-"
+        commit = f" at {str(idfkit['commit'])[:12]}" if idfkit.get("commit") else ""
+        lines.append(
+            f"- {name} server: {arm.get('tool_count')} tools; idfkit-mcp {arm.get('idfkit_mcp_revision') or 'unknown'}; "
+            f"idfkit {idfkit.get('version') or 'unknown'}{commit}; reports `{arm.get('server_version') or 'unknown'}`; "
+            f"environment `{shown_env}`"
+        )
+    only = data.get("treatment_only_tools")
+    if isinstance(only, list):
+        lines.append(f"- tools only the treatment lists: {', '.join(cast('list[str]', only)) or 'none'}")
+    agent = cast("dict[str, object]", data.get("agent") or {})
+    lines.append(f"- agent version: {agent.get('version') or 'unknown'}")
+    energyplus = cast("dict[str, object]", data.get("energyplus") or {})
+    lines.append(f"- EnergyPlus: {energyplus.get('version') or 'not found'}")
+    return lines
+
     lines.append("")
     return lines
 

@@ -27,6 +27,7 @@ from eval.model import (
     Metric,
     TaskKind,
     TaskOutcome,
+    can_decide_gate,
 )
 
 DEFAULT_RESAMPLES = 10_000
@@ -188,7 +189,8 @@ def gate_verdict(
       comparison is missing, since the clause cannot be shown to hold.
     - ``wrong_top_candidate_ok`` (SC-009a): ``None`` when no diagnosis task ran, otherwise the difference is not
       positive.
-    - ``valid``: false for a baseline other than ``pre_feature`` and for ablation runs.
+    - ``valid``: true only for a ``feature_off`` baseline (the conditions then differ only by the feature) that is
+      not an ablation run. ``pre_feature`` and ``other`` baselines are reported and decide nothing.
     """
     fix_size = fix_rate is not None and fix_rate.difference >= FIX_RATE_GAIN
     call_size = (
@@ -217,7 +219,7 @@ def gate_verdict(
     no_more_unwanted = unwanted_changes is not None and unwanted_changes.difference <= 0.0
     no_more_false = false_fix_rate is not None and false_fix_rate.difference <= 0.0
     wrong_top_ok = None if wrong_top_candidate_rate is None else wrong_top_candidate_rate.difference <= 0.0
-    valid = baseline_kind == "pre_feature" and not ablation
+    valid = can_decide_gate(baseline_kind, ablation=ablation)
     passes = (
         effect is not None
         and ci_ok

@@ -17,7 +17,8 @@ from typing import cast
 import pytest
 
 from eval import __main__ as cli
-from eval.conditions import build_conditions, parse_command
+from eval import provenance
+from eval.conditions import MODEL_GRAPH_ENV, build_conditions, feature_off_server, parse_command
 from eval.config import (
     BaselineConfig,
     ConfigError,
@@ -32,6 +33,7 @@ from eval.execute import MODEL_NOTE, load_solved
 from eval.held_out import CHECKS_PATH, GitError, check_held_out, first_commit_adding
 from eval.lint import PromptLintError, check_prompt, lint_prompt, lint_template
 from eval.model import (
+    DECIDING_BASELINE_KIND,
     BaselineKind,
     Comparison,
     EvaluationRun,
@@ -43,6 +45,7 @@ from eval.model import (
     ObjectKey,
     TaskOutcome,
     TaskSpec,
+    can_decide_gate,
     load_run,
     make_task_id,
     save_run,
@@ -61,6 +64,7 @@ from eval.registry import (
     select,
     task_infos,
 )
+from eval.report import render_summary
 from eval.runner import ServerCommand, build_argv, run_agent, write_mcp_config
 from eval.stats import (
     TaskInfo,
@@ -79,6 +83,30 @@ needs_git = pytest.mark.skipif(GIT is None, reason="git is not installed")
 
 
 # --- helpers -----------------------------------------------------------------------------------------------------
+
+
+REAL_LIST_SERVER_TOOLS = provenance.list_server_tools
+REAL_REQUIRE_CLEAN = provenance.require_clean
+FAKE_TOOLS = ["load_model", "save_model", "update_object"]
+FAKE_FEATURE_TOOLS = ["get_object_results", "trace_hvac"]
+
+
+def _fake_server_tools(server: ServerCommand, *, timeout: float = 0.0) -> list[str]:
+    """Stands in for starting a server: a server whose environment switches the feature off lists fewer tools."""
+    off = server.env.get(MODEL_GRAPH_ENV) == "off" or "baseline" in server.argv
+    return sorted(FAKE_TOOLS if off else [*FAKE_TOOLS, *FAKE_FEATURE_TOOLS])
+
+
+def _fake_surroundings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the harness tests off the real checkout and the real servers: the checkout reads as clean (the
+    developer's is usually not) and no server is started to list its tools."""
+    monkeypatch.setattr(cli, "require_clean", lambda *, allow_dirty: None)
+    monkeypatch.setattr(provenance, "list_server_tools", _fake_server_tools)
+
+
+@pytest.fixture(autouse=True)
+def _surroundings(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
+    _fake_surroundings(monkeypatch)
 
 
 def _outcome(task_id: str, condition: str, repeat: int = 0, **overrides: object) -> TaskOutcome:
@@ -123,9 +151,9 @@ def _run(outcomes: Sequence[TaskOutcome] = (), **overrides: object) -> Evaluatio
         "started_at": "2026-11-11T00:00:00+00:00",
         "runner_command": "claude -p {prompt}",
         "model_identifier": "test-model",
-        "baseline_kind": "pre_feature",
-        "baseline_sha": "81d3cd6",
-        "baseline_idfkit": "idfkit==1.2.0",
+        "baseline_kind": "feature_off",
+        "baseline_sha": "",
+        "baseline_idfkit": "",
         "treatment_revision": "abc1234",
         "disallowed_tools": [],
         "repeats": 3,
@@ -376,9 +404,41 @@ def test_held_out_fault_has_no_intended_tools() -> None:
 # --- committed configuration ---------------------------------------------------------------------------------------
 
 
-def test_baseline_pins_the_pre_feature_revision() -> None:
+def test_default_baseline_is_the_feature_switched_off() -> None:
     baseline = load_baseline(EVAL_DIR / "baseline.toml")
+    assert baseline == BaselineConfig(kind="feature_off")
+    assert (baseline.idfkit_mcp_sha, baseline.idfkit) == ("", "")
+    # The parser's default is that file: a run that names no baseline is a feature-off run.
+    args = cli.build_parser().parse_args(["run", "--treatment", "uv run idfkit-mcp", "--out", "x"])
+    assert args.baseline_config == EVAL_DIR / "baseline.toml" and args.baseline is None and not args.allow_dirty
+
+
+def test_pre_feature_baseline_is_kept_as_a_second_file() -> None:
+    baseline = load_baseline(EVAL_DIR / "baseline_pre_feature.toml")
     assert (baseline.kind, baseline.idfkit_mcp_sha, baseline.idfkit) == ("pre_feature", "81d3cd6", "idfkit==1.2.0")
+    text = (EVAL_DIR / "baseline_pre_feature.toml").read_text(encoding="utf-8")
+    assert "the feature plus everything else that changed" in text
+    assert "never" in text and "SC-009" in text
+
+
+def test_baseline_config_rejects_what_its_kind_does_not_take(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.toml"
+    path.write_text('kind = "feature_off"\nidfkit_mcp_sha = "81d3cd6"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="remove idfkit_mcp_sha"):
+        load_baseline(path)
+    path.write_text('kind = "feature_off"\nidfkit = "idfkit==1.2.0"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="remove idfkit"):
+        load_baseline(path)
+    path.write_text('kind = "pre_feature"\nidfkit_mcp_sha = "81d3cd6"\nidfkit = "idfkit>=1.2"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="exact pin"):
+        load_baseline(path)
+    path.write_text('kind = "pre_feature"\nidfkit = "idfkit==1.2.0"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="idfkit_mcp_sha"):
+        load_baseline(path)
+    for kind in ("other", "feature_on", ""):
+        path.write_text(f'kind = "{kind}"\n', encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_baseline(path)
 
 
 def test_runner_config_matches_contract() -> None:
@@ -633,7 +693,7 @@ def _verdict(
     unwanted_changes: Comparison | None = PASS_UNWANTED,
     false_fix_rate: Comparison | None = PASS_FALSE,
     wrong_top_candidate_rate: Comparison | None = None,
-    baseline_kind: BaselineKind = "pre_feature",
+    baseline_kind: BaselineKind = "feature_off",
     ablation: bool = False,
 ) -> GateVerdict:
     return gate_verdict(
@@ -705,6 +765,7 @@ def test_gate_fails_when_the_effect_is_too_small_or_its_interval_includes_zero()
             "wrong_top_candidate_ok",
         ),
         (lambda: _verdict(baseline_kind="other"), "valid"),
+        (lambda: _verdict(baseline_kind="pre_feature"), "valid"),
         (lambda: _verdict(ablation=True), "valid"),
     ],
 )
@@ -746,7 +807,7 @@ def test_layer_gate_and_scoped_comparisons_from_outcomes() -> None:
         control_task_ids=[i for i in infos if i.startswith("ctrl")],
         seed=11,
         resamples=500,
-        baseline_kind="pre_feature",
+        baseline_kind="feature_off",
         ablation=False,
     )
     assert verdict.passes
@@ -1166,6 +1227,7 @@ def _e2e_run(root: Path, monkeypatch: pytest.MonkeyPatch, *, template: str = E2E
     log = root / "agent-log.jsonl"
     eval_dir = _e2e_eval_dir(root, template=template)
     monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
+    _fake_surroundings(monkeypatch)  # the autouse fixture is function-scoped; this run is shared by a module
     monkeypatch.setattr(cli, "find_energyplus_dir", lambda explicit: None)
     monkeypatch.setattr(cli, "discover", lambda: discover(eval_dir))
     out = root / "out"
@@ -1517,3 +1579,286 @@ def test_baseline_wrong_first_edit_pairs_with_wrong_top_candidate() -> None:
     assert (comparison.baseline, comparison.treatment) == (1.0, pytest.approx(2 / 3))
     treated_first_edit = _outcome("f@a", "treatment", first_edit_correct=False)
     assert metric_value(treated_first_edit, "wrong_top_candidate_rate") is None
+
+
+# --- the feature-off baseline, run provenance and the clean-checkout rule ----------------------------------------
+
+
+def test_the_switch_has_one_name() -> None:
+    from idfkit_mcp import feature
+
+    assert MODEL_GRAPH_ENV == feature.ENV_VAR == "IDFKIT_MCP_MODEL_GRAPH"
+
+
+def test_only_a_feature_off_baseline_decides_the_gate() -> None:
+    assert DECIDING_BASELINE_KIND == "feature_off"
+    assert can_decide_gate("feature_off", ablation=False)
+    assert not can_decide_gate("feature_off", ablation=True)
+    assert not can_decide_gate("pre_feature", ablation=False)
+    assert not can_decide_gate("other", ablation=False)
+    assert _run().decides_gate
+    assert not _run(baseline_kind="pre_feature", baseline_sha="81d3cd6", baseline_idfkit="idfkit==1.2.0").decides_gate
+    assert not _run(baseline_kind="other").decides_gate
+    assert not _run(disallowed_tools=["trace_hvac"]).decides_gate
+    with pytest.raises(ValueError, match="baseline_kind"):
+        _run(baseline_kind="feature_on")
+
+
+def test_feature_off_baseline_is_the_treatment_command_with_the_switch_off(tmp_path: Path) -> None:
+    with build_conditions(
+        treatment_command="uv run idfkit-mcp",
+        baseline=BaselineConfig(kind="feature_off"),
+        baseline_command=None,
+        ablation=False,
+        env={"ENERGYPLUS_DIR": "/ep"},
+        repo=tmp_path,
+    ) as conditions:
+        treatment, baseline = conditions.treatment, conditions.baseline
+        assert baseline is not None
+        assert treatment.argv == ["uv", "run", "--project", str(tmp_path), "idfkit-mcp"]
+        assert baseline.argv == treatment.argv and baseline.argv is not treatment.argv
+        assert "--with" not in baseline.argv  # no idfkit pin: the same lock file
+        assert treatment.env == {"ENERGYPLUS_DIR": "/ep", MODEL_GRAPH_ENV: "on"}
+        assert baseline.env == {"ENERGYPLUS_DIR": "/ep", MODEL_GRAPH_ENV: "off"}
+        assert conditions.cleanup == []  # no worktree
+        assert (conditions.baseline_sha, conditions.baseline_idfkit) == ("", "")
+    assert feature_off_server(ServerCommand(argv=["srv"], env={})).env == {MODEL_GRAPH_ENV: "off"}
+
+
+def test_other_baselines_do_not_get_the_switch(tmp_path: Path) -> None:
+    with build_conditions(
+        treatment_command="srv", baseline=None, baseline_command="uvx idfkit-mcp==0.9", ablation=False, repo=tmp_path
+    ) as conditions:
+        assert conditions.baseline is not None
+        assert conditions.baseline.env == {}
+        assert conditions.treatment.env == {MODEL_GRAPH_ENV: "on"}
+
+
+def test_mcp_config_carries_the_switch_to_the_server(tmp_path: Path) -> None:
+    baseline = feature_off_server(ServerCommand(argv=["uv", "run", "idfkit-mcp"], env={"ENERGYPLUS_DIR": "/ep"}))
+    path = write_mcp_config(tmp_path / "mcp.json", baseline, workdir=tmp_path)
+    entry = json.loads(path.read_text())["mcpServers"]["idfkit"]
+    assert entry["env"] == {
+        "IDFKIT_MCP_OUTPUT_DIRS": str(tmp_path),
+        "ENERGYPLUS_DIR": "/ep",
+        MODEL_GRAPH_ENV: "off",
+    }
+
+
+def test_cli_run_defaults_to_the_feature_off_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    eval_dir = _make_eval_dir(tmp_path)
+    seen: list[cli.RunConfig] = []
+
+    def fake_execute(config: cli.RunConfig, plan: Sequence[PlannedTask]) -> int:
+        seen.append(config)
+        return 0
+
+    monkeypatch.setattr(cli, "discover", lambda: discover(eval_dir))
+    monkeypatch.setattr(cli, "execute_run", fake_execute)
+    common = ("--models", str(_models_toml(tmp_path)), "--example-files", str(_example_files(tmp_path)))
+    assert cli.main(_run_args(tmp_path, *common)) == 0
+    assert seen[0].baseline_kind == "feature_off"
+    assert seen[0].baseline == BaselineConfig(kind="feature_off") and seen[0].baseline_command is None
+    pre_feature = str(EVAL_DIR / "baseline_pre_feature.toml")
+    assert cli.main(_run_args(tmp_path, *common, "--baseline-config", pre_feature)) == 0
+    assert seen[1].baseline_kind == "pre_feature"
+    assert seen[1].baseline is not None and seen[1].baseline.idfkit_mcp_sha == "81d3cd6"
+
+
+def _feature_off_e2e(root: Path, monkeypatch: pytest.MonkeyPatch) -> E2E:
+    """The end-to-end run of ``_e2e_run`` with no ``--baseline``: the default, feature-off baseline."""
+    log = root / "agent-log.jsonl"
+    eval_dir = _e2e_eval_dir(root)
+    monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
+    monkeypatch.setattr(cli, "find_energyplus_dir", lambda explicit: None)
+    monkeypatch.setattr(cli, "discover", lambda: discover(eval_dir))
+    out = root / "out"
+    args = _e2e_args(root, out)
+    at = args.index("--baseline")
+    code = cli.main([*args[:at], *args[at + 2 :]])
+    entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return code, out, entries
+
+
+def test_e2e_feature_off_run_records_both_arms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, out, log = _feature_off_e2e(tmp_path, monkeypatch)
+    assert code == 0
+    run = load_run(out)
+    assert run.baseline_kind == "feature_off" and run.decides_gate
+    assert (run.baseline_sha, run.baseline_idfkit) == ("", "")
+    assert run.baseline_command == run.treatment_command == "fake-server treatment"
+
+    # Every agent invocation got one of two MCP configurations, differing only in the switch.
+    envs = {json.dumps(entry["server"]["env"].get(MODEL_GRAPH_ENV)) for entry in log}
+    assert envs == {'"on"', '"off"'}
+    assert {(entry["server"]["command"], tuple(entry["server"]["args"])) for entry in log} == {
+        ("fake-server", ("treatment",))
+    }
+    assert sum(entry["server"]["env"][MODEL_GRAPH_ENV] == "off" for entry in log) == len(log) // 2
+
+    recorded = json.loads((out / "run.json").read_text())["provenance"]
+    assert recorded == run.provenance
+    arms = recorded["arms"]
+    assert list(arms) == ["baseline", "treatment"]
+    assert arms["baseline"]["command"] == arms["treatment"]["command"] == ["fake-server", "treatment"]
+    assert arms["baseline"]["env"] == {MODEL_GRAPH_ENV: "off"}
+    assert arms["treatment"]["env"] == {MODEL_GRAPH_ENV: "on"}
+    assert (arms["baseline"]["tool_count"], arms["treatment"]["tool_count"]) == (3, 5)
+    assert arms["baseline"]["tools"] == sorted(FAKE_TOOLS)
+    assert recorded["treatment_only_tools"] == sorted(FAKE_FEATURE_TOOLS)
+    assert recorded["baseline_only_tools"] == []
+    # Both arms are this checkout with this lock file.
+    assert arms["baseline"]["idfkit"] == arms["treatment"]["idfkit"] == provenance.locked_idfkit()
+    assert arms["baseline"]["idfkit_mcp_revision"] == arms["treatment"]["idfkit_mcp_revision"]
+    assert arms["treatment"]["idfkit_mcp_revision"] == recorded["idfkit_mcp_revision"] == run.treatment_revision
+    assert arms["treatment"]["server_version"] is None  # "fake-server" cannot be run
+    assert recorded["agent"]["model"] == "fake-model"
+    assert recorded["agent"]["command"] == sys.executable
+    assert recorded["agent"]["version"].startswith("Python 3")  # the fake agent is a Python script
+    assert recorded["energyplus"] == {"dir": None, "version": None}
+
+    summary = (out / "summary.md").read_text()
+    assert "This run cannot decide SC-009" not in summary
+    assert "- baseline kind: feature_off" in summary
+    assert "with IDFKIT_MCP_MODEL_GRAPH=off" in summary
+    assert "- baseline server: 3 tools;" in summary and "- treatment server: 5 tools;" in summary
+    assert "- tools only the treatment lists: get_object_results, trace_hvac" in summary
+    assert "| valid: feature-off baseline (same checkout and lock file), not an ablation | yes |" in summary
+
+
+def test_feature_off_run_is_refused_when_the_switch_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def same_tools(server: ServerCommand, *, timeout: float = 0.0) -> list[str]:
+        return sorted(FAKE_TOOLS)
+
+    monkeypatch.setattr(provenance, "list_server_tools", same_tools)
+    code, out, log = _feature_off_e2e(tmp_path, monkeypatch)
+    assert code == 2
+    assert log == []  # refused before any agent ran
+    assert not (out / "run.json").exists()
+    assert "does not read IDFKIT_MCP_MODEL_GRAPH" in capsys.readouterr().err
+    with pytest.raises(ConfigError, match="tools the treatment does not: extra"):
+        provenance.check_feature_off({"a", "b"}, {"a", "extra"})
+    provenance.check_feature_off({"a", "b"}, {"a"})
+
+
+def test_summary_says_why_other_baselines_do_not_decide() -> None:
+    registry = Registry(faults=[], tasks=[])
+    pre = _run(baseline_kind="pre_feature", baseline_sha="81d3cd6", baseline_idfkit="idfkit==1.2.0")
+    text = render_summary(pre, registry)
+    assert "- baseline revision: 81d3cd6 with idfkit==1.2.0" in text
+    assert "This run cannot decide SC-009" in text and "the feature plus everything else that changed" in text
+    other = render_summary(_run(baseline_kind="other"), registry)
+    assert "This run cannot decide SC-009: its baseline is another server (--baseline)" in other
+    ablation = render_summary(_run(disallowed_tools=["trace_hvac"]), registry)
+    assert "This run cannot decide SC-009: it is an ablation run" in ablation
+    assert "This run cannot decide SC-009" not in render_summary(_run(), registry)
+    # A run recorded before provenance existed still renders.
+    assert "server:" not in render_summary(_run(), registry)
+
+
+def test_locked_idfkit_reads_the_version_and_the_git_commit(tmp_path: Path) -> None:
+    from importlib import metadata
+
+    locked = provenance.locked_idfkit()
+    assert locked["version"] == metadata.version("idfkit")
+    assert str(locked["source"]).startswith("uv.lock (")
+    commit = locked["commit"]
+    assert commit is None or (isinstance(commit, str) and len(commit) == 40)
+
+    (tmp_path / "uv.lock").write_text(
+        '[[package]]\nname = "fastmcp"\nversion = "3.2.0"\n\n'
+        '[[package]]\nname = "idfkit"\nversion = "1.3.0"\n'
+        'source = { git = "https://github.com/idfkit/idfkit?branch=dev#3eb236fc560af7e800531625267eaba8aa9b8a21" }\n',
+        encoding="utf-8",
+    )
+    assert provenance.locked_idfkit(tmp_path) == {
+        "version": "1.3.0",
+        "commit": "3eb236fc560af7e800531625267eaba8aa9b8a21",
+        "source": "uv.lock (https://github.com/idfkit/idfkit?branch=dev#3eb236fc560af7e800531625267eaba8aa9b8a21)",
+    }
+    (tmp_path / "uv.lock").write_text(
+        '[[package]]\nname = "idfkit"\nversion = "1.2.0"\nsource = { registry = "https://pypi.org/simple" }\n',
+        encoding="utf-8",
+    )
+    assert provenance.locked_idfkit(tmp_path) == {"version": "1.2.0", "commit": None, "source": "uv.lock (registry)"}
+    (tmp_path / "uv.lock").unlink()
+    assert provenance.locked_idfkit(tmp_path)["version"] is None
+
+
+def test_command_version_and_energyplus_identity(tmp_path: Path) -> None:
+    assert (provenance.command_version([sys.executable, "--version"]) or "").startswith("Python 3")
+    assert provenance.command_version([str(tmp_path / "no-such-agent"), "--version"]) is None
+    assert provenance.command_version([sys.executable, "-c", "raise SystemExit(3)"]) is None
+    assert provenance.energyplus_identity(None) == {"dir": None, "version": None}
+    assert provenance.energyplus_identity(tmp_path) == {"dir": str(tmp_path), "version": None}
+    if os.name == "posix":
+        fake = tmp_path / "energyplus"
+        fake.write_text("#!/bin/sh\necho 'EnergyPlus, Version 26.2.0-4bd7a1f26f'\n", encoding="utf-8")
+        fake.chmod(0o755)
+        assert provenance.energyplus_identity(tmp_path) == {
+            "dir": str(tmp_path),
+            "version": "EnergyPlus, Version 26.2.0-4bd7a1f26f",
+        }
+
+
+@needs_git
+def test_a_dirty_checkout_is_refused_unless_allowed(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _commit_file(repo, "a.txt", "one\n", "2026-01-01T00:00:00+00:00")
+    assert provenance.dirty_files(repo) == []
+    REAL_REQUIRE_CLEAN(allow_dirty=False, repo=repo)
+
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    assert provenance.dirty_files(repo) == ["a.txt"]
+    with pytest.raises(ConfigError, match=r"uncommitted changes \(a.txt\).*--allow-dirty"):
+        REAL_REQUIRE_CLEAN(allow_dirty=False, repo=repo)
+    REAL_REQUIRE_CLEAN(allow_dirty=True, repo=repo)
+
+    _git(repo, "checkout", "--", "a.txt")
+    (repo / "new_module.py").write_text("x = 1\n", encoding="utf-8")  # untracked files count too
+    with pytest.raises(ConfigError, match="new_module"):
+        REAL_REQUIRE_CLEAN(allow_dirty=False, repo=repo)
+    assert provenance.dirty_files(tmp_path / "not-a-repo") == []
+
+
+def test_cli_refuses_a_dirty_checkout_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eval_dir = _make_eval_dir(tmp_path)
+    ran: list[str] = []
+    asked: list[bool] = []
+
+    def require_clean(*, allow_dirty: bool) -> None:
+        asked.append(allow_dirty)
+        if not allow_dirty:
+            raise ConfigError("the treatment checkout has uncommitted changes; pass --allow-dirty")
+
+    monkeypatch.setattr(cli, "require_clean", require_clean)
+    monkeypatch.setattr(cli, "discover", lambda: discover(eval_dir))
+    monkeypatch.setattr(cli, "execute_run", lambda config, plan: ran.append("run") or 0)
+    monkeypatch.setattr(cli, "execute_pilot", lambda config, plan: ran.append("pilot") or 0)
+    common = ("--models", str(_models_toml(tmp_path)), "--example-files", str(_example_files(tmp_path)))
+
+    assert cli.main(_run_args(tmp_path, *common)) == 2
+    assert "--allow-dirty" in capsys.readouterr().err
+    assert cli.main(["pilot", "--treatment", "srv", "--out", str(tmp_path / "pilot"), *common]) == 2
+    assert ran == []
+    assert cli.main(_run_args(tmp_path, *common, "--allow-dirty")) == 0
+    assert ran == ["run"] and asked == [False, False, True]
+
+
+def test_probe_lists_the_tools_of_both_real_servers() -> None:
+    """Start this checkout's server twice over stdio, as a run does: the switch reaches a real server process."""
+    from idfkit_mcp.feature import FEATURE_TOOLS
+
+    treatment = ServerCommand(argv=[sys.executable, "-m", "idfkit_mcp.server"], env={MODEL_GRAPH_ENV: "on"})
+    with_feature = REAL_LIST_SERVER_TOOLS(treatment)
+    without = REAL_LIST_SERVER_TOOLS(feature_off_server(treatment))
+
+    assert set(with_feature) - set(without) == set(FEATURE_TOOLS)
+    assert set(without) < set(with_feature)
+    provenance.check_feature_off(set(with_feature), set(without))
+    with pytest.raises(ConfigError, match="does not start or list its tools"):
+        REAL_LIST_SERVER_TOOLS(ServerCommand(argv=[sys.executable, "-c", "raise SystemExit(1)"], env={}), timeout=60)

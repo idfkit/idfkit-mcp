@@ -16,6 +16,12 @@ every prompt before any agent runs, runs both conditions and writes the run dire
 ``outcomes.jsonl``, ``tasks.jsonl``, ``transcripts/``, ``summary.md``). ``compare`` (re)writes ``summary.md`` of
 each run it reads; with two runs, the second one's summary gains the slice delta.
 
+The default baseline (``eval/baseline.toml``, kind ``feature_off``) is the treatment command with
+``IDFKIT_MCP_MODEL_GRAPH=off``; only such a run may decide SC-009. ``--baseline-config
+eval/baseline_pre_feature.toml`` (the server before the feature, with the idfkit it pinned) and ``--baseline
+"<command>"`` are reported and decide nothing. ``run`` and ``pilot`` refuse a checkout with uncommitted changes
+unless ``--allow-dirty``.
+
 Options beyond the contract, all optional: ``--baseline`` (named in the contract's Baseline section),
 ``--seed`` (the bootstrap seed recorded in run.json; random when omitted), ``--idfkit-repo`` / ``--idfkit-ref`` (the
 idfkit checkout and ref the held-out check reads), ``--energyplus-dir``, ``--example-files`` and ``--weather`` (the
@@ -43,6 +49,7 @@ from eval.execute import RunConfig, execute_pilot, execute_run, load_solved
 from eval.held_out import GitError, HeldOutReport, check_held_out
 from eval.lint import PromptLintError, check_prompt
 from eval.model import MIN_REPEATS, BaselineKind, EvaluationRun, load_run
+from eval.provenance import require_clean
 from eval.registry import (
     DEFAULT_MODELS_PER_TYPE,
     EVAL_DIR,
@@ -97,6 +104,11 @@ def _add_plan_args(run: argparse.ArgumentParser) -> None:
     baseline = run.add_mutually_exclusive_group()
     baseline.add_argument("--baseline-config", type=Path, default=EVAL_DIR / "baseline.toml")
     baseline.add_argument("--baseline", help='baseline server command; the run is recorded as baseline_kind="other"')
+    run.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="run although the checkout has uncommitted changes (the revision is recorded as +dirty)",
+    )
     run.add_argument("--treatment", required=True, help='treatment server command, e.g. "uv run idfkit-mcp"')
     run.add_argument("--runner", type=Path, default=EVAL_DIR / "runners" / "claude_code.toml")
     run.add_argument("--out", type=Path, required=True)
@@ -185,6 +197,7 @@ def _plan(config: RunConfig, max_models: int) -> list[PlannedTask]:
 
 def prepare_run(args: argparse.Namespace, *, pilot: bool = False) -> RunConfig:
     """Load and validate the configuration, select faults and tasks, and run the held-out check."""
+    require_clean(allow_dirty=args.allow_dirty)
     repeats: int = 1 if pilot else args.repeat
     if not pilot and repeats < MIN_REPEATS:
         raise ConfigError(f"--repeat must be at least {MIN_REPEATS} (FR-042a), got {repeats}")
