@@ -42,3 +42,20 @@ layer = "results"
 applies_to = ["packaged_unit"]
 prompt_template = "Zone {zone} overheats in summer. Find out why and fix it."
 needs_energyplus = true
+
+# Controls where the silent faults live: large, fault-free models with the symptom prompts those faults use, so a
+# false fix is measured on the same buildings. A control runs on the models sharing one of its applies_to tags, in
+# reference-file order, exactly as a fault does (registry.applicable_models), so these tags pick large models only.
+
+[[tasks]]
+id = "control_large_unmet_cooling"
+layer = "topology"
+applies_to = ["large_water_coil", "large_plant_setpoint"]
+prompt_template = "This building has far too many unmet cooling hours. Find the cause and correct the model."
+
+[[tasks]]
+id = "control_large_heating_energy_high"
+layer = "results"
+applies_to = ["large_hot_water"]
+prompt_template = "Heating energy for this building looks far too high. Find out why and correct the model."
+needs_energyplus = true

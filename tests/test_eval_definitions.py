@@ -51,6 +51,15 @@ DESIGNED_RESULTS = {
     "uninsulated_exterior_wall",
     "packaged_unit_availability_off",
 }
+SILENT = {
+    "coil_controllers_cross_sensed",
+    "terminals_cross_connected",
+    "plant_setpoint_managers_exchanged",
+    "reheat_coil_on_water_heater_loop",
+    "boiler_low_efficiency",
+    "chiller_low_cop",
+}
+"""The silent faults on large models, tested in ``tests/test_eval_faults_silent.py``."""
 AUTHORING = {"add_reheat_coil", "add_parallel_chiller", "add_vav_zone", "cv_to_vav_fan"}
 QUESTIONS = {
     "plant_loop_of_reheat_coil",
@@ -138,7 +147,8 @@ def _task_module(kind: str, task_id: str) -> ModuleType:
 
 def test_discovery_finds_the_designed_faults_and_tasks() -> None:
     registry = _registry()
-    designed = {f.id: f for f in _designed()}
+    assert {f.id for f in _designed()} >= SILENT
+    designed = {f.id: f for f in _designed() if f.id not in SILENT}
     assert set(designed) == DESIGNED_TOPOLOGY | DESIGNED_RESULTS
     assert {i for i, f in designed.items() if f.layer == "topology"} == DESIGNED_TOPOLOGY
     assert {i for i, f in designed.items() if f.layer == "results"} == DESIGNED_RESULTS

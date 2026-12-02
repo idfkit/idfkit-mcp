@@ -468,6 +468,10 @@ def _anchoring(
     conditions: tuple[Condition, Condition],
 ) -> list[str]:
     faults = [i.task_id for i in infos.values() if i.kind == "fault"]
+    if not any(o.top_candidate_edited is not None for o in outcomes if o.scored and o.task_id in faults):
+        # The server has no diagnosis tool (``diagnose_symptom`` was never built), so no session can have a top
+        # candidate and the clause has nothing to compare.
+        return ["Not applicable: no diagnosis tool.", ""]
     lines: list[str] = []
     for condition in conditions:
         outs = [o for o in outcomes if o.condition == condition and o.scored and o.task_id in faults]
