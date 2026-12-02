@@ -81,6 +81,7 @@ asyncio_mode = "auto"
 addopts = "-m \"not perf\""
 markers = [
     "perf: per-call server time and response size budget gate, R-21 (run with '-m perf')",
+    "slow: runs EnergyPlus many times (deselect with '-m \"not perf and not slow\"')",
 ]
 
 [tool.deptry.per_rule_ignores]

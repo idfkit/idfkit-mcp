@@ -101,7 +101,11 @@ def _fresh(model_id: str) -> IDFDocument:
 
 
 def _held_out() -> list[FaultType]:
-    return [e.fault for e in _registry().faults if e.fault.held_out]
+    """The held-out faults committed before the checks; the blind-author ones have their own test module,
+    ``test_eval_faults_heldout_v2.py``."""
+    return [
+        e.fault for e in _registry().faults if e.fault.held_out and e.fault.independence == "committed_before_checks"
+    ]
 
 
 def _cases(ids: set[str] = HELD_OUT) -> list[tuple[str, str]]:
@@ -125,7 +129,7 @@ def test_discovery_finds_the_held_out_faults() -> None:
 
 
 def test_held_out_modules_sit_in_the_held_out_directory_and_cite_a_source() -> None:
-    files = _registry().held_out_files()
+    files = {i: p for i, p in _registry().held_out_files().items() if i not in _registry().author_blind_ids()}
     assert set(files) == HELD_OUT
     for fault_id, path in files.items():
         assert path.parent == EVAL_DIR / "faults" / "held_out", fault_id

@@ -13,18 +13,28 @@ Edge cases:
 - **Uncommitted fault file.** When the checks commit exists and the fault file has no commit, the fault is invalid:
   it will be committed after the checks.
 - A file deleted and re-added counts from its first addition (``git log --diff-filter=A --reverse``).
+
+**Second route: a blind author.** A held-out fault written after the checks cannot pass the date comparison, and
+must not be made to. It may instead declare ``FaultType.independence = "author_blind"``: its author had not read
+``idfkit.hvac``, the server tools built on it, or the designed faults when writing it. The check accepts such a
+fault when its module carries the provenance line that says so (``PROVENANCE_MARK``), whatever its commit date,
+and reports it apart, as ``BLIND_AUTHOR_LABEL``: git can show when a file was added, not what its author had read,
+so this route rests on the declaration and a reader of the results should be able to see which faults took it.
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 CHECKS_PATH = "src/idfkit/hvac/checks.py"
+PROVENANCE_MARK = "Held out: written on "
+"""Start of the provenance line an ``author_blind`` fault module must carry in its docstring."""
+BLIND_AUTHOR_LABEL = "held out by a blind author, not by date"
 
 
 class GitError(Exception):
@@ -48,6 +58,8 @@ class HeldOutStatus:
     defined_in: CommitRef | None
     valid: bool
     reason: str
+    author_blind: bool = False
+    """The fault took the second route: valid by its author's declared independence, not by its commit date."""
 
 
 @dataclass(frozen=True)
@@ -61,6 +73,11 @@ class HeldOutReport:
     def invalid(self) -> list[str]:
         """Ids of ``held_out_invalid`` faults."""
         return [s.fault_id for s in self.statuses if not s.valid]
+
+    @property
+    def author_blind(self) -> list[str]:
+        """Ids of the valid faults that are held out by a blind author, not by date."""
+        return [s.fault_id for s in self.statuses if s.valid and s.author_blind]
 
     @property
     def ok(self) -> bool:
@@ -83,6 +100,7 @@ def check_held_out(
     idfkit_repo: Path,
     idfkit_ref: str = "HEAD",
     checks_path: str = CHECKS_PATH,
+    author_blind: Collection[str] = (),
 ) -> HeldOutReport:
     """Check every held-out fault file (``fault id -> file path``) against the idfkit checks commit.
 
@@ -91,6 +109,8 @@ def check_held_out(
         idfkit_repo: A checkout of idfkit.
         idfkit_ref: The ref of that checkout at the level the treatment pins (a tag such as ``v1.3.0``).
         checks_path: The checks module, relative to the idfkit checkout.
+        author_blind: Ids of the faults that declare ``independence = "author_blind"``. They skip the date
+            comparison and are valid when their file carries the provenance line.
 
     Raises:
         GitError: git is not available, or a path is not in a git repository, or ``idfkit_ref`` is unknown.
@@ -99,9 +119,24 @@ def check_held_out(
     statuses: list[HeldOutStatus] = []
     for fault_id, file in fault_files.items():
         defined_in = first_commit_adding(file.parent, file.name)
-        valid, reason = _judge(defined_in, checks_commit, checks_path)
-        statuses.append(HeldOutStatus(fault_id=fault_id, file=file, defined_in=defined_in, valid=valid, reason=reason))
+        blind = fault_id in author_blind
+        valid, reason = _judge_blind(file) if blind else _judge(defined_in, checks_commit, checks_path)
+        statuses.append(
+            HeldOutStatus(
+                fault_id=fault_id, file=file, defined_in=defined_in, valid=valid, reason=reason, author_blind=blind
+            )
+        )
     return HeldOutReport(checks_commit=checks_commit, statuses=statuses)
+
+
+def _judge_blind(file: Path) -> tuple[bool, str]:
+    try:
+        declared = PROVENANCE_MARK in file.read_text(encoding="utf-8")
+    except OSError:
+        declared = False
+    if declared:
+        return True, BLIND_AUTHOR_LABEL
+    return False, f"declares independence 'author_blind' but has no provenance line ({PROVENANCE_MARK!r}...)"
 
 
 def _judge(defined_in: CommitRef | None, checks: CommitRef | None, checks_path: str) -> tuple[bool, str]:

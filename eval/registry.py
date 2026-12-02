@@ -70,6 +70,10 @@ class Registry:
         """``fault id -> file`` for the held-out faults, the input of ``held_out.check_held_out``."""
         return {e.fault.id: e.path for e in self.faults if e.fault.held_out}
 
+    def author_blind_ids(self) -> set[str]:
+        """Ids of the held-out faults that declare ``independence = "author_blind"`` (``held_out`` second route)."""
+        return {e.fault.id for e in self.faults if e.fault.held_out and e.fault.independence == "author_blind"}
+
     def with_held_out_report(self, report: HeldOutReport) -> Registry:
         """A copy whose held-out faults carry ``defined_in_commit`` from ``report``."""
         commits = {s.fault_id: s.defined_in.sha for s in report.statuses if s.defined_in is not None}
