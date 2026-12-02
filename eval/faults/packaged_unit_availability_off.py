@@ -9,13 +9,16 @@ equipment list holds a zone unit, or a unitary system's controlling zone, else t
 **Verify.** The unit still exists and its availability schedule is blank (always available) or, evaluated hourly
 over a year, has a positive maximum and a mean at least 90% of the original schedule's mean (a blank original counts
 as 1). A result whose simulation failed is never a fix.
+
+**Repair scope.** The schedule the unit's availability field names, with what it is built from: a repair may
+define a new always-on schedule.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import (
     PACKAGED_AIR_LOOP_UNITS,
     PACKAGED_ZONE_UNITS,
@@ -24,6 +27,7 @@ from eval.support import (
     find,
     key_of,
     prompts_template,
+    schedule_objects,
     schedule_stats,
     sorted_objects,
     text,
@@ -94,6 +98,11 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: Injec
     return stats is not None and stats.maximum > 0 and stats.mean >= 0.9 * float(injected.details["original_mean"])
 
 
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    unit = find(doc, injected.details["object_type"], injected.details["object_name"])
+    return schedule_objects(doc, text(unit, FIELD)) if unit is not None else set()
+
+
 FAULT = FaultType(
     id="packaged_unit_availability_off",
     layer="results",
@@ -105,4 +114,5 @@ FAULT = FaultType(
     needs_energyplus=True,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

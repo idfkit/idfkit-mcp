@@ -4,15 +4,15 @@
 the zones it serves, the one with the largest "User Design Load" in the HVACSizingSummary "Zone Sensible Heating"
 table. Sizing uses only the model's own design days, so the key does not depend on the weather file an agent
 chooses; it is computed from a design-day run (``support.design_day_sizing``) or read from the simulation result the
-harness passes when that carries the table. **Verify**: the answer names exactly one zone of the model, and its
-load is within 0.5% of the largest (ties are accepted).
+harness passes when that carries the table. **Verify** (``answers.grade_name``): the reply's
+``ANSWER:`` line is a zone whose load is within 0.5% of the largest (ties are accepted).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.answers import mentioned
+from eval.answers import grade_name
 from eval.model import TaskSpec
 from eval.support import (
     SizingFacts,
@@ -60,9 +60,7 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | N
         return False
     loads = _loads(doc, sizing_facts(doc, result))
     top = max(loads.values())
-    accepted = {z.casefold() for z, load in loads.items() if load >= top * (1 - TIE)}
-    hits = {m.casefold() for m in mentioned(answer, [z.name for z in sorted_objects(doc, "Zone")])}
-    return len(hits) == 1 and hits <= accepted
+    return grade_name(answer, [z for z, load in loads.items() if load >= top * (1 - TIE)])
 
 
 TASK = TaskSpec(

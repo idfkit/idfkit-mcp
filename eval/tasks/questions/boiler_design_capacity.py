@@ -4,22 +4,21 @@
 on its supply side. **Key**: the sum, over the boilers on its supply branches, of the "Reference Capacity" in the
 EquipmentSummary "Central Plant" table, in kW with one decimal. Like every sizing result it depends only on the
 model's design days (``support.design_day_sizing``; a result passed by the harness is used when it carries the
-table). **Verify** (``answers.first_number``): the first number in the answer, once the model's loop and boiler names
-are blanked out, is within 5% of the key read as kW, or of the key in W (an answer given in watts).
+table). **Verify** (``answers.grade_number``): the reply's ``ANSWER:`` line is a number within 5% of the key, read in the
+unit it gives (kW, W or MW) or, with no unit, as kW or as W.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.answers import first_number
+from eval.answers import grade_number
 from eval.model import TaskSpec
 from eval.support import (
     SizingFacts,
     design_day_sizing,
     is_boiler,
     loops_with_supply,
-    plant_loop_names,
     plant_side,
     prompts_template,
     side_component_types,
@@ -31,6 +30,7 @@ if TYPE_CHECKING:
     from idfkit.simulation.result import SimulationResult
 
 TOLERANCE = 0.05
+UNITS = {"kw": 1.0, "w": 0.001, "mw": 1000.0}
 
 
 def _loop(doc: AnyIDFDocument) -> str:
@@ -66,10 +66,7 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | N
     if answer is None:
         return False
     key = _kilowatts(doc, sizing_facts(doc, result))
-    value = first_number(answer, ignore=[*plant_loop_names(doc), *_boilers(doc)])
-    if value is None or key <= 0:
-        return False
-    return any(abs(v - key) <= TOLERANCE * key for v in (value, value / 1000.0))
+    return key > 0 and grade_number(answer, key, tolerance=TOLERANCE, units=UNITS)
 
 
 TASK = TaskSpec(

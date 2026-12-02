@@ -1,31 +1,47 @@
-"""Comparing an agent's free-text answer with a question's answer key.
+"""Grading a question task's answer against its key.
 
-The normalisation is lenient about form and strict about content:
+**The answer line.** Every question prompt ends with ``ANSWER_INSTRUCTION``; questions whose answer is a list of
+names carry ``LIST_INSTRUCTION`` before it (``question_suffix``). The grader reads one line of the agent's final
+message and nothing else: the last line that starts with ``ANSWER:`` (any case; markdown emphasis, a list dash
+or a quote mark around it is ignored). A reply without such a line is wrong, with reason ``no_answer_line``
+(``NO_ANSWER_LINE``), whatever its prose says: prose is where the two conditions differ most, so it is not read.
 
-- **Text.** Case-folded; backticks, asterisks, quotes and curly quotes removed; whitespace collapsed. Underscores,
-  hyphens and colons are kept, because EnergyPlus names use them.
-- **Names.** A name counts as mentioned when it appears with no letter or digit directly before or after it (so
-  ``SPACE1-1`` is not found inside ``SPACE1-10``); spaces inside a name match any run of whitespace. A mention lying
-  inside the mention of a longer candidate (``Water Loop`` inside ``Hot Water Loop``) is not counted.
-- **One name** (``single_name_matches``): the key is mentioned and no other candidate is, so listing every loop in
-  the model is not a correct answer.
-- **A set of names** (``name_set_matches``): exactly the key's names are mentioned among the candidates. An empty
-  key matches an answer that mentions no candidate and says "none" or "no zone".
-- **Numbers** (``first_number``): the first number in the answer after the candidate names are removed (so a
-  digit inside a loop or zone name is never read as the answer). Thousands separators are accepted
-  (``27,012``); the words "zero" to "twenty" count as numbers.
+**What is compared**, after the same normalisation on both sides:
+
+- **Numbers** (``grade_number``): the line is one number, optionally followed by one unit (``27.4 kW``,
+  ``27,400 W``, ``12``). The words "zero" to "twenty" count. Anything else on the line (a second number, a
+  sentence) is not a number answer. The caller gives the tolerance and the units it accepts.
+- **A name** (``grade_name``): case-folded, whitespace collapsed, surrounding quotes, backticks, asterisks and
+  punctuation stripped. Equal to one of the accepted names.
+- **A set of names** (``grade_set``): the line split at semicolons, each part normalised as a name, empty parts
+  dropped; the set equals the key's set. An empty key is matched by ``none``.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
-_STRIP = str.maketrans(dict.fromkeys("`*\"'\u2018\u2019\u201c\u201d", " "))
-_NUMBER = re.compile(r"(?<![\w.])-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.])-?\d+(?:\.\d+)?")
+ANSWER_PREFIX = "ANSWER:"
+ANSWER_INSTRUCTION = 'End your reply with one line of the form "ANSWER: <answer>".'
+"""The fixed last sentence of every question prompt, the same for every task and both conditions."""
+LIST_INSTRUCTION = "In the answer line, separate names with semicolons."
+"""Added before ``ANSWER_INSTRUCTION`` for questions whose answer is a list of names."""
+NO_ANSWER_LINE = "no_answer_line"
+"""``TaskOutcome.answer_reason`` of a reply without an answer line."""
+
+KEY_SEPARATOR = "; "
+"""How a set-valued key joins its names (sorted, case-folded order), and how an answer line separates them."""
+
+_ANSWER_LINE = re.compile(r"^[\s>*_`#\-]*answer[\s*_`]*:[\s*_`]*(?P<answer>.*)$", re.IGNORECASE)
+_SURROUNDING = " \t\"'`*_.,;:!?()[]{}<>\u2018\u2019\u201c\u201d"
+_NUMBER = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[-+]?\d+)?"
+_NUMBER_LINE = re.compile(
+    rf"^[~\u2248]?\s*(?P<number>{_NUMBER})\s*(?P<unit>[a-z%\u00b0\u00b5][a-z0-9%\u00b0\u00b5/^*.\-]*)?$"
+)
 _WORDS = {
-    w: float(i)
-    for i, w in enumerate([
+    word: float(index)
+    for index, word in enumerate([
         "zero",
         "one",
         "two",
@@ -49,78 +65,91 @@ _WORDS = {
         "twenty",
     ])
 }
-_NONE = re.compile(r"\b(none|no zones?|nothing|no such)\b")
-
-KEY_SEPARATOR = "; "
-"""How a set-valued key joins its names (sorted, case-folded order)."""
+_NONE = {"none", "no zone", "no zones", "nothing", "no names", "empty"}
 
 
-def normalise(answer: str) -> str:
-    return " ".join(answer.translate(_STRIP).casefold().split())
+def question_suffix(*, is_list: bool = False) -> str:
+    """What a question template ends with: the list hint when the answer is a list, then the fixed instruction."""
+    return f"{LIST_INSTRUCTION} {ANSWER_INSTRUCTION}" if is_list else ANSWER_INSTRUCTION
 
 
-def _pattern(name: str) -> re.Pattern[str]:
-    words = [re.escape(w) for w in normalise(name).split()]
-    return re.compile(r"(?<![0-9a-z])" + r"\s+".join(words) + r"(?![0-9a-z])")
-
-
-def _spans(text: str, names: Iterable[str]) -> dict[str, list[tuple[int, int]]]:
-    found: dict[str, list[tuple[int, int]]] = {}
-    for name in names:
-        if not normalise(name):
-            continue
-        spans = [m.span() for m in _pattern(name).finditer(text)]
-        if spans:
-            found[name] = spans
-    return found
-
-
-def mentioned(answer: str, candidates: Iterable[str]) -> set[str]:
-    """The candidates the answer mentions, ignoring mentions nested inside a longer candidate's mention."""
-    text = normalise(answer)
-    spans = _spans(text, set(candidates))
-    every = [(span, name) for name, name_spans in spans.items() for span in name_spans]
-    result: set[str] = set()
-    for (start, end), name in every:
-        nested = any((s <= start and end <= e) and (e - s) > (end - start) for (s, e), other in every if other != name)
-        if not nested:
-            result.add(name)
-    return result
-
-
-def single_name_matches(answer: str, key: str, candidates: Iterable[str]) -> bool:
-    """The answer names ``key`` and no other candidate (names compared case-insensitively)."""
-    pool = {c.casefold(): c for c in [*candidates, key]}
-    hits = {m.casefold() for m in mentioned(answer, pool.values())}
-    return hits == {key.casefold()}
-
-
-def name_set_matches(answer: str, key: Iterable[str], candidates: Iterable[str]) -> bool:
-    """The candidates the answer mentions are exactly ``key``; an empty key needs an explicit "none"."""
-    wanted = {k.casefold() for k in key}
-    pool = {c.casefold(): c for c in [*candidates, *key]}
-    hits = {m.casefold() for m in mentioned(answer, pool.values())}
-    if not wanted:
-        return not hits and bool(_NONE.search(normalise(answer)))
-    return hits == wanted
-
-
-def first_number(answer: str, *, ignore: Iterable[str] = ()) -> float | None:
-    """The first number in the answer once the names in ``ignore`` are blanked out."""
-    text = normalise(answer)
-    for name in sorted({n for n in ignore if normalise(n)}, key=len, reverse=True):
-        text = _pattern(name).sub(" ", text)
-    candidates: list[tuple[int, float]] = []
-    match = _NUMBER.search(text)
-    if match:
-        candidates.append((match.start(), float(match.group(0).replace(",", ""))))
-    for word, value in _WORDS.items():
-        word_match = re.search(rf"\b{word}\b", text)
-        if word_match:
-            candidates.append((word_match.start(), value))
-    if not candidates:
+def answer_line(reply: str | None) -> str | None:
+    """The content of the last ``ANSWER:`` line of ``reply``, stripped; ``None`` when there is no such line."""
+    if not reply:
         return None
-    return min(candidates)[1]
+    for line in reversed(reply.splitlines()):
+        match = _ANSWER_LINE.match(line)
+        if match:
+            return match.group("answer").strip()
+    return None
+
+
+def normalise_name(name: str) -> str:
+    """A name as it is compared: case-folded, whitespace collapsed, surrounding quotes and punctuation stripped."""
+    return " ".join(name.split()).strip(_SURROUNDING).casefold()
+
+
+def parse_number(line: str) -> tuple[float, str] | None:
+    """``(value, unit)`` of an answer line that is one number with an optional unit (case-folded, ``""`` when
+    absent); ``None`` when the line is anything else."""
+    text = " ".join(line.split()).lstrip(" \t\"'`*_(").rstrip(_SURROUNDING).casefold()
+    if text in _WORDS:
+        return _WORDS[text], ""
+    match = _NUMBER_LINE.match(text)
+    if match is None:
+        return None
+    return float(match.group("number").replace(",", "")), (match.group("unit") or "").rstrip(".")
+
+
+def grade_number(
+    reply: str | None,
+    key: float,
+    *,
+    tolerance: float = 0.0,
+    units: Mapping[str, float] | None = None,
+) -> bool:
+    """The answer line is a number within ``tolerance`` (relative) of ``key``.
+
+    ``units`` maps each accepted unit, case-folded, to the factor that converts a value in it to the key's unit
+    (``{"kw": 1.0, "w": 0.001}``). A line with a unit not in ``units`` is wrong. A line with no unit is tried with
+    every factor, since the question may not have fixed one. Without ``units`` any unit is accepted and ignored.
+    """
+    line = answer_line(reply)
+    parsed = parse_number(line) if line is not None else None
+    if parsed is None:
+        return False
+    value, unit = parsed
+    if units is None:
+        factors = [1.0]
+    elif unit:
+        if unit not in units:
+            return False
+        factors = [units[unit]]
+    else:
+        factors = sorted(set(units.values()))
+    return any(abs(value * factor - key) <= tolerance * abs(key) for factor in factors)
+
+
+def grade_name(reply: str | None, accepted: str | Iterable[str]) -> bool:
+    """The answer line is, once normalised, one of the ``accepted`` names (a single name may be passed)."""
+    line = answer_line(reply)
+    if line is None:
+        return False
+    names = [accepted] if isinstance(accepted, str) else list(accepted)
+    answer = normalise_name(line)
+    return bool(answer) and answer in {normalise_name(name) for name in names}
+
+
+def grade_set(reply: str | None, key: Iterable[str]) -> bool:
+    """The names on the answer line, separated by semicolons, are exactly ``key``; ``none`` matches an empty key."""
+    line = answer_line(reply)
+    if line is None:
+        return False
+    wanted = {normalise_name(name) for name in key} - {""}
+    given = {normalise_name(part) for part in line.split(KEY_SEPARATOR.strip())} - {""}
+    if not wanted:
+        return given <= _NONE
+    return given == wanted
 
 
 def split_key(key: str) -> list[str]:

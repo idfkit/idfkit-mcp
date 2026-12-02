@@ -2,20 +2,18 @@
 
 **Applies to** models tagged ``chilled_water``. ``air_loop``: the first air loop (by name) with a water cooling coil
 (``Coil:Cooling:Water`` or ``...:DetailedGeometry``) on its branches; outdoor-air system coils are not on the
-branches and do not count. **Key**: the plant loop whose demand side lists the first such coil. **Verify**
-(``answers.single_name_matches``): the answer names the key and no other plant or condenser loop.
+branches and do not count. **Key**: the plant loop whose demand side lists the first such coil. **Verify** (``answers.grade_name``): the reply's ``ANSWER:`` line is the key.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.answers import single_name_matches
+from eval.answers import grade_name
 from eval.model import TaskSpec
 from eval.support import (
     WATER_COOLING_COILS,
     air_loop_entries,
-    plant_loop_names,
     prompts_template,
     side_of_component,
     sorted_objects,
@@ -46,7 +44,7 @@ def answer_key(doc: AnyIDFDocument) -> str:
 
 
 def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
-    return answer is not None and single_name_matches(answer, answer_key(doc), plant_loop_names(doc))
+    return grade_name(answer, answer_key(doc))
 
 
 TASK = TaskSpec(

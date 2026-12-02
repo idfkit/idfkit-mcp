@@ -213,5 +213,7 @@ __marimo__/
 # Evaluation harness: raw transcripts and per-task outcomes stay local;
 # run.json, summary.md and eval/decisions/ are committed.
 eval/runs/*/transcripts/
+eval/runs/*/sessions/
+eval/runs/*/outcomes.before-rescore.jsonl
 eval/runs/*/outcomes.jsonl
 eval/runs/*/tasks.jsonl

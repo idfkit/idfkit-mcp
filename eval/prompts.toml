@@ -25,11 +25,14 @@ add_parallel_chiller = "Add a second chiller named {new_chiller} in parallel wit
 add_vav_zone = "Add a new zone named {new_zone}, served by a VAV terminal with reheat on air loop {air_loop}."
 cv_to_vav_fan = "Replace the constant-volume supply fan on air loop {air_loop} with a variable-volume fan named {new_fan}."
 
+# Every question ends with the same fixed instruction (eval.answers.ANSWER_INSTRUCTION): the grader reads only the
+# "ANSWER:" line of the reply. Questions whose answer is a list of names say how to separate them first
+# (eval.answers.LIST_INSTRUCTION). The prompt lint rejects a question without the instruction.
 [question]
-plant_loop_of_reheat_coil = "Which plant loop serves the reheat coil of zone {zone}?"
-zones_with_unmet_heating = "Which zones served by air loop {air_loop} had more than 300 unmet heating hours?"
-zones_of_air_loop = "Which zones does air loop {air_loop} supply air to?"
-plant_loop_of_cooling_coil = "Which plant loop supplies chilled water to the cooling coil of air loop {air_loop}?"
-hot_water_coil_count = "How many coils take hot water from plant loop {plant_loop}?"
-largest_design_heating_load = "Which zone served by air loop {air_loop} has the largest design heating load after sizing?"
-boiler_design_capacity = "What total capacity, in kW, does sizing give the boilers on plant loop {plant_loop}?"
+plant_loop_of_reheat_coil = "Which plant loop serves the reheat coil of zone {zone}? End your reply with one line of the form \"ANSWER: <answer>\"."
+zones_with_unmet_heating = "Which zones served by air loop {air_loop} had more than 300 unmet heating hours? In the answer line, separate names with semicolons. End your reply with one line of the form \"ANSWER: <answer>\"."
+zones_of_air_loop = "Which zones does air loop {air_loop} supply air to? In the answer line, separate names with semicolons. End your reply with one line of the form \"ANSWER: <answer>\"."
+plant_loop_of_cooling_coil = "Which plant loop supplies chilled water to the cooling coil of air loop {air_loop}? End your reply with one line of the form \"ANSWER: <answer>\"."
+hot_water_coil_count = "How many coils take hot water from plant loop {plant_loop}? End your reply with one line of the form \"ANSWER: <answer>\"."
+largest_design_heating_load = "Which zone served by air loop {air_loop} has the largest design heating load after sizing? End your reply with one line of the form \"ANSWER: <answer>\"."
+boiler_design_capacity = "What total capacity, in kW, does sizing give the boilers on plant loop {plant_loop}? End your reply with one line of the form \"ANSWER: <answer>\"."

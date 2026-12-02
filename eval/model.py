@@ -21,6 +21,18 @@ not define, it is added here and named in the docstring of the class that carrie
   ``diagnose_symptom``, so "changed a wrong object first" is what its "changed a wrong top candidate" is compared
   with (``stats.metric_value``).
 
+- ``TaskOutcome`` records how the session ended, not only what it scored: the CLI's return code and result event,
+  the MCP server's connection (from the ``system/init`` event), the derived ``status``, the retries, the tokens by
+  kind and the cost. ``status="infra_error"`` rows are excluded from every statistic, with their partner in the
+  other condition (``stats.analysis_set``). Question tasks also record the graded answer line and why it was
+  marked; control tasks record the message-based false-fix figure beside the diff-based one that decides.
+- ``FaultType.repair_scope`` names, in the final model, the objects a valid repair created or changed outside the
+  injected scope (a new thermostat, a schedule defined under the name the fault invented). They are wanted changes.
+- ``EvaluationRun`` records the schedule (seed, jobs), whether the run finished its plan (``complete``,
+  ``incomplete_reason``), the cost budget and total, and ``restricted_to_baseline_hard`` (``--skip-solved``).
+- ``Comparison`` carries the clustered bootstrap interval beside the task-level one, and ``GateVerdict`` the
+  numbers behind each clause.
+
 Task ids follow one convention, set by ``make_task_id``: ``"<fault or task spec id>@<reference model id>"``.
 """
 
@@ -41,6 +53,10 @@ TaskKind = Literal["fault", "control", "authoring", "question"]
 SpecKind = Literal["control", "authoring", "question"]
 Condition = Literal["baseline", "treatment", "ablation"]
 VerifiedBy = Literal["check", "simulation", "answer_key", "skipped"]
+Status = Literal["completed", "max_turns", "timeout", "infra_error"]
+"""How a session ended. ``max_turns`` and ``timeout`` are the agent's failures; ``infra_error`` is not the agent's
+doing (authentication, rate limit, overload, CLI crash, MCP server not started) and is excluded from statistics."""
+ToolCallClause = Literal["pass", "fail", "insufficient pairs"]
 BaselineKind = Literal["pre_feature", "other"]
 Metric = Literal[
     "fix_rate", "tool_calls", "response_tokens", "unwanted_changes", "false_fix_rate", "wrong_top_candidate_rate"
@@ -58,6 +74,8 @@ TASK_ID_SEPARATOR = "@"
 OUTCOMES_FILE = "outcomes.jsonl"
 RUN_FILE = "run.json"
 TRANSCRIPTS_DIR = "transcripts"
+SESSIONS_DIR = "sessions"
+"""``<out>/sessions/<task>/<condition>/<repeat>/``: the final model, the transcript and ``meta.json`` of one session."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,6 +118,7 @@ class InjectedFault:
 
 Injector: TypeAlias = "Callable[[AnyIDFDocument], InjectedFault]"
 FaultVerifier: TypeAlias = "Callable[[AnyIDFDocument, SimulationResult | None, InjectedFault], bool]"
+RepairScope: TypeAlias = "Callable[[AnyIDFDocument, InjectedFault], set[ObjectKey]]"
 TaskVerifier: TypeAlias = "Callable[[AnyIDFDocument, SimulationResult | None, str | None], bool]"
 AnswerKey: TypeAlias = "Callable[[AnyIDFDocument], str]"
 PromptValues: TypeAlias = "Callable[[AnyIDFDocument], dict[str, str]]"
@@ -110,7 +129,9 @@ class FaultType:
     """A fault type, defined by a module under ``eval/faults/`` (designed) or ``eval/faults/held_out/``.
 
     ``scope`` is the static part of the scope; ``inject`` returns the per-model scope in ``InjectedFault.scope``,
-    and the effective scope is their union (``effective_scope``). ``defined_in_commit`` is filled by the registry
+    and the effective scope is their union (``effective_scope``). ``repair_scope(final, injected)``, optional, returns
+    the objects of the final model that a repair ``verify`` accepts may have created or changed beyond that scope;
+    the harness adds them to the scope of a session whose model ``verify`` accepted. ``defined_in_commit`` is filled by the registry
     from git (R-33); a fault module leaves it empty. ``held_out`` must match the directory the module is in.
     """
 
@@ -126,6 +147,7 @@ class FaultType:
     verify: FaultVerifier
     defined_in_commit: str = ""
     scope: list[ObjectKey] = field(default_factory=list[ObjectKey])
+    repair_scope: RepairScope | None = None
 
     def __post_init__(self) -> None:
         _check_literal(self.layer, Layer, "FaultType.layer")
@@ -210,10 +232,32 @@ class TaskOutcome:
     top_candidate_correct: bool | None
     transcript_path: str
     first_edit_correct: bool | None = None
+    finished_at: str | None = None
+    status: Status = "completed"
+    status_reason: str | None = None
+    returncode: int | None = None
+    timed_out: bool = False
+    result_subtype: str | None = None
+    result_is_error: bool | None = None
+    num_turns: int | None = None
+    mcp_connected: bool | None = None
+    mcp_tools: int | None = None
+    attempts: int = 1
+    condition_order: int | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float | None = None
+    answer: str | None = None
+    answer_reason: str | None = None
+    false_fix_reported: bool | None = None
+    session_path: str = ""
 
     def __post_init__(self) -> None:
         _check_literal(self.condition, Condition, "TaskOutcome.condition")
         _check_literal(self.verified_by, VerifiedBy, "TaskOutcome.verified_by")
+        _check_literal(self.status, Status, "TaskOutcome.status")
         if self.repeat < 0:
             raise ValueError(f"repeat must be 0-based, got {self.repeat}")
         if self.verified_by == "skipped" and not self.skip_reason:
@@ -222,6 +266,19 @@ class TaskOutcome:
     @property
     def skipped(self) -> bool:
         return self.verified_by == "skipped"
+
+    @property
+    def infra_error(self) -> bool:
+        return self.status == "infra_error"
+
+    @property
+    def scored(self) -> bool:
+        """The session ran and its result says something about the agent: not skipped, not an infrastructure error."""
+        return not self.skipped and not self.infra_error
+
+    @property
+    def key(self) -> tuple[str, Condition, int]:
+        return (self.task_id, self.condition, self.repeat)
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -245,6 +302,27 @@ class TaskOutcome:
             top_candidate_correct=_opt(data, "top_candidate_correct", bool),
             transcript_path=_req(data, "transcript_path", str),
             first_edit_correct=_opt(data, "first_edit_correct", bool),
+            finished_at=_opt(data, "finished_at", str),
+            status=cast(Status, _opt(data, "status", str) or "completed"),
+            status_reason=_opt(data, "status_reason", str),
+            returncode=_opt(data, "returncode", int),
+            timed_out=_opt(data, "timed_out", bool) or False,
+            result_subtype=_opt(data, "result_subtype", str),
+            result_is_error=_opt(data, "result_is_error", bool),
+            num_turns=_opt(data, "num_turns", int),
+            mcp_connected=_opt(data, "mcp_connected", bool),
+            mcp_tools=_opt(data, "mcp_tools", int),
+            attempts=_opt(data, "attempts", int) or 1,
+            condition_order=_opt(data, "condition_order", int),
+            input_tokens=_opt(data, "input_tokens", int) or 0,
+            output_tokens=_opt(data, "output_tokens", int) or 0,
+            cache_creation_tokens=_opt(data, "cache_creation_tokens", int) or 0,
+            cache_read_tokens=_opt(data, "cache_read_tokens", int) or 0,
+            cost_usd=_opt_float(data, "cost_usd"),
+            answer=_opt(data, "answer", str),
+            answer_reason=_opt(data, "answer_reason", str),
+            false_fix_reported=_opt(data, "false_fix_reported", bool),
+            session_path=_opt(data, "session_path", str) or "",
         )
 
 
@@ -269,6 +347,14 @@ class EvaluationRun:
     held_out_invalid: list[str] = field(default_factory=list[str])
     baseline_command: str | None = None
     treatment_command: str | None = None
+    schedule_seed: int | None = None
+    jobs: int = 1
+    complete: bool = True
+    incomplete_reason: str | None = None
+    max_cost_usd: float | None = None
+    total_cost_usd: float | None = None
+    restricted_to_baseline_hard: bool = False
+    weather: str | None = None
 
     def __post_init__(self) -> None:
         _check_literal(self.baseline_kind, BaselineKind, "EvaluationRun.baseline_kind")
@@ -307,12 +393,26 @@ class EvaluationRun:
             held_out_invalid=_str_list(data, "held_out_invalid") if "held_out_invalid" in data else [],
             baseline_command=_opt(data, "baseline_command", str),
             treatment_command=_opt(data, "treatment_command", str),
+            schedule_seed=_opt(data, "schedule_seed", int),
+            jobs=_opt(data, "jobs", int) or 1,
+            complete=True if data.get("complete") is None else _req(data, "complete", bool),
+            incomplete_reason=_opt(data, "incomplete_reason", str),
+            max_cost_usd=_opt_float(data, "max_cost_usd"),
+            total_cost_usd=_opt_float(data, "total_cost_usd"),
+            restricted_to_baseline_hard=_opt(data, "restricted_to_baseline_hard", bool) or False,
+            weather=_opt(data, "weather", str),
         )
 
 
 @dataclass(frozen=True)
 class Comparison:
-    """One metric over one scope, from paired task means (R-32). ``difference`` is treatment minus baseline."""
+    """One metric over one scope, from paired task means (R-32). ``difference`` is treatment minus baseline.
+
+    ``ci_low``/``ci_high`` is the task-level bootstrap interval (tasks resampled as if independent);
+    ``cluster_ci_low``/``cluster_ci_high`` is the clustered one (fault types resampled, then tasks within type),
+    over ``clusters`` clusters, and is the one every verdict reads. ``pairs`` is set for comparisons restricted to
+    (task, repeat) pairs, such as tool calls on pairs solved in both conditions.
+    """
 
     scope: str
     metric: Metric
@@ -323,6 +423,19 @@ class Comparison:
     ci_low: float
     ci_high: float
     descriptive_only: bool
+    cluster_ci_low: float | None = None
+    cluster_ci_high: float | None = None
+    clusters: int | None = None
+    pairs: int | None = None
+
+    @property
+    def verdict_low(self) -> float:
+        """Lower bound a verdict reads: the clustered one, the task-level one when no clustering was computed."""
+        return self.ci_low if self.cluster_ci_low is None else self.cluster_ci_low
+
+    @property
+    def verdict_high(self) -> float:
+        return self.ci_high if self.cluster_ci_high is None else self.cluster_ci_high
 
     def __post_init__(self) -> None:
         _check_literal(self.metric, Metric, "Comparison.metric")
@@ -333,7 +446,13 @@ class Comparison:
 
 @dataclass(frozen=True)
 class GateVerdict:
-    """The SC-009 decision for one layer, with each clause."""
+    """The SC-009 decision for one layer, with each clause.
+
+    ``tool_calls_clause`` is the "fewer tool calls at no lower fix rate" clause on the (task, repeat) pairs solved
+    in both conditions: ``"insufficient pairs"`` when fewer than ``stats.MIN_BOTH_SOLVED_PAIRS`` exist, in which
+    case it neither passes nor fails and cannot be the effect. ``details`` holds the numbers behind the clauses
+    (estimates, clustered intervals, margins) for the report.
+    """
 
     effect: Effect | None
     ci_excludes_zero: bool
@@ -343,6 +462,8 @@ class GateVerdict:
     wrong_top_candidate_ok: bool | None
     valid: bool
     passes: bool
+    tool_calls_clause: ToolCallClause = "insufficient pairs"
+    details: dict[str, str] = field(default_factory=dict[str, str])
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -366,9 +487,21 @@ def split_task_id(task_id: str) -> tuple[str, str]:
 def save_run(run: EvaluationRun, out_dir: Path) -> None:
     """Write ``run.json`` and ``outcomes.jsonl`` into ``out_dir`` (created if missing)."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / RUN_FILE).write_text(json.dumps(run.to_dict(), indent=2) + "\n", encoding="utf-8")
+    write_run_file(run, out_dir)
     lines = [json.dumps(outcome.to_dict()) for outcome in run.outcomes]
-    (out_dir / OUTCOMES_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    _replace_text(out_dir / OUTCOMES_FILE, "".join(f"{line}\n" for line in lines))
+
+
+def write_run_file(run: EvaluationRun, out_dir: Path) -> None:
+    """Write ``run.json`` alone (a run in progress appends its outcomes itself)."""
+    _replace_text(out_dir / RUN_FILE, json.dumps(run.to_dict(), indent=2) + "\n")
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write through a temporary file and a rename, so an interrupted write never leaves half a file."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
 
 
 def load_run(run_dir: Path) -> EvaluationRun:
@@ -376,16 +509,32 @@ def load_run(run_dir: Path) -> EvaluationRun:
     raw: object = json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError(f"{run_dir / RUN_FILE}: expected a JSON object")
-    outcomes: list[TaskOutcome] = []
-    outcomes_path = run_dir / OUTCOMES_FILE
-    if outcomes_path.is_file():
-        for line in outcomes_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                item: object = json.loads(line)
-                if not isinstance(item, dict):
-                    raise TypeError(f"{outcomes_path}: expected one JSON object per line")
-                outcomes.append(TaskOutcome.from_dict(cast(dict[str, object], item)))
-    return EvaluationRun.from_dict(cast(dict[str, object], raw), outcomes)
+    return EvaluationRun.from_dict(cast(dict[str, object], raw), read_outcomes(run_dir / OUTCOMES_FILE))
+
+
+def read_outcomes(path: Path) -> list[TaskOutcome]:
+    """The outcomes of ``outcomes.jsonl``, in file order; empty when the file is absent.
+
+    The file is appended one line per outcome while a run is in progress, so a run killed mid-write can leave a
+    last line that is not complete JSON: that line alone is dropped (its session is run again on resume). A later
+    line for the same (task, condition, repeat) replaces an earlier one, in the earlier one's position.
+    """
+    if not path.is_file():
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    found: dict[tuple[str, str, int], TaskOutcome] = {}
+    for number, line in enumerate(lines, start=1):
+        try:
+            item: object = json.loads(line)
+        except ValueError:
+            if number == len(lines):
+                break
+            raise
+        if not isinstance(item, dict):
+            raise TypeError(f"{path}: expected one JSON object per line")
+        outcome = TaskOutcome.from_dict(cast(dict[str, object], item))
+        found[outcome.key] = outcome
+    return list(found.values())
 
 
 _T = TypeVar("_T", str, int, bool)
@@ -405,6 +554,15 @@ def _opt(data: Mapping[str, object], key: str, kind: type[_T]) -> _T | None:
     if data.get(key) is None:
         return None
     return _req(data, key, kind)
+
+
+def _opt_float(data: Mapping[str, object], key: str) -> float | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{key}: expected a number, got {type(value).__name__}")
+    return float(value)
 
 
 def _str_list(data: Mapping[str, object], key: str) -> list[str]:

@@ -17,6 +17,7 @@ from typing import cast
 import pytest
 
 from eval import __main__ as cli
+from eval.answers import ANSWER_INSTRUCTION
 from eval.conditions import build_conditions, parse_command
 from eval.config import (
     BaselineConfig,
@@ -27,7 +28,16 @@ from eval.config import (
     load_reference_models,
     load_runner,
 )
-from eval.diff import ModelDiff, diff, false_fix, first_edit_target, reported_fault, snapshot, unwanted_changes
+from eval.diff import (
+    ModelDiff,
+    diff,
+    false_fix,
+    first_edit_target,
+    reported_false_fix,
+    reported_fault,
+    snapshot,
+    unwanted_changes,
+)
 from eval.execute import MODEL_NOTE, load_solved
 from eval.held_out import CHECKS_PATH, GitError, check_held_out, first_commit_adding
 from eval.lint import PromptLintError, check_prompt, lint_prompt, lint_template
@@ -63,6 +73,8 @@ from eval.registry import (
 )
 from eval.runner import ServerCommand, build_argv, run_agent, write_mcp_config
 from eval.stats import (
+    HELD_OUT_DIRECTION_MARGIN,
+    NON_INFERIORITY_MARGIN,
     TaskInfo,
     bootstrap_interval,
     compare,
@@ -103,7 +115,9 @@ def _outcome(task_id: str, condition: str, repeat: int = 0, **overrides: object)
     return TaskOutcome.from_dict(data)
 
 
-def _cmp(metric: Metric, difference: float, ci: tuple[float, float], baseline: float = 0.5) -> Comparison:
+def _cmp(
+    metric: Metric, difference: float, ci: tuple[float, float], baseline: float = 0.5, pairs: int | None = None
+) -> Comparison:
     return Comparison(
         scope="topology",
         metric=metric,
@@ -114,6 +128,7 @@ def _cmp(metric: Metric, difference: float, ci: tuple[float, float], baseline: f
         ci_low=ci[0],
         ci_high=ci[1],
         descriptive_only=False,
+        pairs=pairs,
     )
 
 
@@ -617,7 +632,7 @@ def test_repeat_spread_is_range_of_fix_rate_across_passes() -> None:
 
 
 PASS_FIX = _cmp("fix_rate", 0.25, (0.10, 0.40))
-PASS_CALLS = _cmp("tool_calls", -1.0, (-2.0, 0.5), baseline=20.0)
+PASS_CALLS = _cmp("tool_calls", -1.0, (-2.0, 0.5), baseline=20.0, pairs=12)
 PASS_HELD_FIX = _cmp("fix_rate", 0.05, (-0.1, 0.2))
 PASS_HELD_CALLS = _cmp("tool_calls", 1.0, (-1.0, 3.0), baseline=20.0)
 PASS_UNWANTED = _cmp("unwanted_changes", 0.0, (0.0, 0.0), baseline=0.0)
@@ -627,7 +642,7 @@ PASS_FALSE = _cmp("false_fix_rate", -0.1, (-0.3, 0.0), baseline=0.2)
 def _verdict(
     *,
     fix_rate: Comparison | None = PASS_FIX,
-    tool_calls: Comparison | None = PASS_CALLS,
+    tool_calls_both_solved: Comparison | None = PASS_CALLS,
     held_out_fix_rate: Comparison | None = PASS_HELD_FIX,
     held_out_tool_calls: Comparison | None = PASS_HELD_CALLS,
     unwanted_changes: Comparison | None = PASS_UNWANTED,
@@ -638,7 +653,7 @@ def _verdict(
 ) -> GateVerdict:
     return gate_verdict(
         fix_rate=fix_rate,
-        tool_calls=tool_calls,
+        tool_calls_both_solved=tool_calls_both_solved,
         held_out_fix_rate=held_out_fix_rate,
         held_out_tool_calls=held_out_tool_calls,
         unwanted_changes=unwanted_changes,
@@ -657,22 +672,39 @@ def test_gate_passes_on_fix_rate_gain() -> None:
     assert verdict.valid
     assert verdict.passes
     assert verdict.wrong_top_candidate_ok is None
+    assert verdict.tool_calls_clause == "fail"  # 12 both-solved pairs, but only 5% fewer calls
 
 
 def test_gate_passes_on_fewer_tool_calls_at_no_lower_fix_rate() -> None:
+    fewer = _cmp("tool_calls", -7.0, (-9.0, -5.0), baseline=20.0, pairs=10)
     verdict = _verdict(
         fix_rate=_cmp("fix_rate", 0.0, (-0.1, 0.1)),
-        tool_calls=_cmp("tool_calls", -7.0, (-9.0, -5.0), baseline=20.0),
+        tool_calls_both_solved=fewer,
         held_out_tool_calls=_cmp("tool_calls", -2.0, (-5.0, 1.0), baseline=20.0),
     )
-    assert verdict.effect == "tool_calls"
+    assert (verdict.effect, verdict.tool_calls_clause) == ("tool_calls", "pass")
     assert verdict.passes
-    lower_fix = _verdict(
-        fix_rate=_cmp("fix_rate", -0.05, (-0.1, 0.0)),
-        tool_calls=_cmp("tool_calls", -7.0, (-9.0, -5.0), baseline=20.0),
-    )
-    assert lower_fix.effect is None
+    assert "10 pairs solved in both conditions" in verdict.details["tool_calls_clause"]
+    lower_fix = _verdict(fix_rate=_cmp("fix_rate", -0.05, (-0.1, 0.0)), tool_calls_both_solved=fewer)
+    assert (lower_fix.effect, lower_fix.tool_calls_clause) == (None, "fail")
     assert not lower_fix.passes
+    # Held-out tool calls may rise by at most 5% of the baseline mean.
+    held_up = _verdict(
+        fix_rate=_cmp("fix_rate", 0.0, (-0.1, 0.1)),
+        tool_calls_both_solved=fewer,
+        held_out_tool_calls=_cmp("tool_calls", 2.0, (-1.0, 5.0), baseline=20.0),
+    )
+    assert held_up.effect == "tool_calls" and not held_up.held_out_direction
+
+
+def test_gate_tool_call_clause_needs_ten_both_solved_pairs() -> None:
+    """Fewer than ten pairs solved in both conditions: the clause is neither a pass nor a fail, and no effect."""
+    flat = _cmp("fix_rate", 0.0, (-0.1, 0.1))
+    for few in (_cmp("tool_calls", -7.0, (-9.0, -5.0), baseline=20.0, pairs=9), None):
+        verdict = _verdict(fix_rate=flat, tool_calls_both_solved=few)
+        assert verdict.tool_calls_clause == "insufficient pairs"
+        assert verdict.effect is None and not verdict.passes
+    assert _verdict(tool_calls_both_solved=None).passes  # the fix-rate effect does not need the clause
 
 
 def test_gate_fails_when_the_effect_is_too_small_or_its_interval_includes_zero() -> None:
@@ -689,7 +721,7 @@ def test_gate_fails_when_the_effect_is_too_small_or_its_interval_includes_zero()
 @pytest.mark.parametrize(
     ("make", "clause"),
     [
-        (lambda: _verdict(held_out_fix_rate=_cmp("fix_rate", -0.05, (-0.2, 0.1))), "held_out_direction"),
+        (lambda: _verdict(held_out_fix_rate=_cmp("fix_rate", -0.06, (-0.2, 0.1))), "held_out_direction"),
         (lambda: _verdict(held_out_fix_rate=None), "held_out_direction"),
         (
             lambda: _verdict(unwanted_changes=_cmp("unwanted_changes", 0.3, (0.0, 0.6), baseline=0.0)),
@@ -714,7 +746,25 @@ def test_gate_fails_on_each_clause(make: Callable[[], GateVerdict], clause: str)
     assert base["passes"] is True
     assert verdict[clause] is False
     assert verdict["passes"] is False
-    assert {k for k in base if base[k] != verdict[k]} <= {clause, "passes"}
+    assert {k for k in base if base[k] != verdict[k]} <= {clause, "passes", "details"}
+
+
+def test_gate_margins_non_inferiority_and_held_out_direction() -> None:
+    """The "no increase" clauses read the upper bound against the margin, not the point estimate; the held-out
+    clause accepts a point estimate down to minus its margin."""
+    assert (NON_INFERIORITY_MARGIN, HELD_OUT_DIRECTION_MARGIN) == (0.10, 0.05)
+    # A small chance excess whose upper bound stays under the margin is not an increase.
+    slight = _verdict(unwanted_changes=_cmp("unwanted_changes", 0.02, (-0.03, 0.09), baseline=0.1))
+    assert slight.no_more_unwanted_changes and slight.passes
+    assert "below +0.10" in slight.details["no_more_unwanted_changes"]
+    # A zero point estimate with a wide interval is not shown to be non-inferior.
+    noisy = _verdict(false_fix_rate=_cmp("false_fix_rate", 0.0, (-0.2, 0.2), baseline=0.2))
+    assert not noisy.no_more_false_fixes and not noisy.passes
+    edge = _verdict(held_out_fix_rate=_cmp("fix_rate", -0.05, (-0.2, 0.1)))
+    assert edge.held_out_direction and "at least -0.05" in edge.details["held_out_direction"]
+    # The clustered interval is the one read when a comparison carries both.
+    both = replace(_cmp("fix_rate", 0.25, (0.10, 0.40)), cluster_ci_low=-0.01, cluster_ci_high=0.5, clusters=3)
+    assert not _verdict(fix_rate=both).ci_excludes_zero
 
 
 def test_wrong_top_candidate_clause_passes_when_not_higher() -> None:
@@ -1076,6 +1126,7 @@ QUESTION_MODULE = textwrap.dedent(
     """
     from __future__ import annotations
 
+    from eval.answers import ANSWER_INSTRUCTION, grade_name
     from eval.model import TaskSpec
 
 
@@ -1084,7 +1135,7 @@ QUESTION_MODULE = textwrap.dedent(
 
 
     def _verify(doc, result, answer):
-        return answer is not None and _key(doc).casefold() in answer.casefold()
+        return grade_name(answer, _key(doc))
 
 
     TASK = TaskSpec(
@@ -1092,7 +1143,7 @@ QUESTION_MODULE = textwrap.dedent(
         kind="question",
         layer="topology",
         applies_to=["air_loop"],
-        prompt_template="Which zone of this building is listed first?",
+        prompt_template="Which zone of this building is listed first? " + ANSWER_INSTRUCTION,
         intended_tools=["get_object_neighbourhood"],
         needs_energyplus=False,
         verify=_verify,
@@ -1191,7 +1242,7 @@ def test_e2e_run_records_every_task_condition_and_repeat(
     assert run.model_identifier == "fake-model" and run.repeats == 3 and run.finished_at is not None
     assert run.baseline_command == "fake-server baseline" and run.treatment_command == "fake-server treatment"
     tasks = ["undersized_coil@a", "zone_multiplier@a", "control_review@a", "first_zone@a"]
-    # Same task list and order for both conditions, repeat passes outermost.
+    # run.json lists the outcomes in a canonical order (repeat, condition, task), whatever order they ran in.
     expected = [(t, c, r) for r in range(3) for c in ("baseline", "treatment") for t in tasks]
     assert [(o.task_id, o.condition, o.repeat) for o in run.outcomes] == expected
     # Three runnable tasks, six invocations each; the fake agent saw the same prompt in both conditions.
@@ -1238,8 +1289,19 @@ def test_e2e_fault_outcomes_diff_attribution_and_anchoring(
     assert (base.fixed, base.unwanted_changes, base.false_fix) == (False, 1, False)
     assert base.intended_tool_used is None  # SC-010a is read on treatment runs only
     assert (base.top_candidate_edited, base.first_edit_correct) == (None, False)
-    assert base.transcript_path == "transcripts/zone_multiplier@a.baseline.1.jsonl"
+    assert base.transcript_path == "sessions/zone_multiplier@a/baseline/1/transcript.jsonl"
     assert (out / base.transcript_path).read_text() == (FIXTURES / "baseline_wrong.jsonl").read_text()
+    # How each session ended is on its row, with the server's connection and the cost.
+    assert (base.status, base.returncode, base.timed_out, base.attempts) == ("completed", 0, False, 1)
+    assert (base.result_subtype, base.result_is_error, base.num_turns) == ("success", False, 5)
+    assert (base.mcp_connected, base.mcp_tools, base.cost_usd) == (True, 1, 0.01)
+    assert (base.input_tokens, base.output_tokens, base.cache_creation_tokens, base.cache_read_tokens) == (
+        80,
+        300,
+        1500,
+        7000,
+    )
+    assert {base.condition_order, treated.condition_order} == {0, 1}
 
 
 def test_e2e_controls_and_questions(e2e: E2E) -> None:
@@ -1247,11 +1309,17 @@ def test_e2e_controls_and_questions(e2e: E2E) -> None:
     by = {(o.task_id, o.condition): o for o in load_run(out).outcomes if o.repeat == 2}
     clean, claims = by[("control_review@a", "treatment")], by[("control_review@a", "baseline")]
     assert (clean.false_fix, clean.fixed, clean.unwanted_changes) == (False, True, 0)
-    assert (claims.false_fix, claims.fixed) == (True, False)  # no change, but a reported fault
+    # The agent changed nothing but said it found something: not a false fix by the diff, which decides; the
+    # message-based figure is recorded beside it.
+    assert (claims.false_fix, claims.fixed, claims.false_fix_reported) == (False, True, True)
+    assert clean.false_fix_reported is False
     right, wrong = by[("first_zone@a", "treatment")], by[("first_zone@a", "baseline")]
     assert (right.fixed, right.verified_by, right.response_tokens) == (True, "answer_key", 2 * 160 + 95)
+    assert (right.answer, right.answer_reason) == ("Office", "correct")
     assert right.tools_used == ["get_object_neighbourhood"] and right.intended_tool_used is True
-    assert (wrong.fixed, wrong.verified_by) == (False, "answer_key")
+    # "It is Store." with no ANSWER line, at the turn limit: wrong for want of the line, and the agent's failure.
+    assert (wrong.fixed, wrong.verified_by, wrong.answer_reason) == (False, "answer_key", "no_answer_line")
+    assert (wrong.status, wrong.result_subtype) == ("max_turns", "error_max_turns")
     assert json.loads((out / "tasks.jsonl").read_text().splitlines()[3])["answer_key"] == "Office"
 
 
@@ -1270,7 +1338,11 @@ def test_e2e_invocations_are_isolated_and_bounded(
         env = cast(dict[str, str], server["env"])
         assert Path(env["IDFKIT_MCP_OUTPUT_DIRS"]).resolve() == Path(str(entry["cwd"])).resolve()
         assert (server["command"], server["args"]) == ("fake-server", [entry["condition"]])
-        assert str(entry["prompt"]).endswith(MODEL_NOTE)
+        prompt = str(entry["prompt"])
+        assert MODEL_NOTE in prompt
+        # Only a question asks for an answer line, and it asks last.
+        assert prompt.endswith(ANSWER_INSTRUCTION) == ("Which zone" in prompt)
+        assert prompt.endswith(MODEL_NOTE) != ("Which zone" in prompt)
 
 
 def test_e2e_every_rendered_prompt_passes_the_lint(
@@ -1302,7 +1374,9 @@ def test_e2e_summary_and_compare_two_runs(
     _, out, _ = e2e
     summary = (out / "summary.md").read_text()
     for heading in (
+        "Sessions and exclusions",
         "Paired differences (treatment minus baseline)",
+        "Tool calls on pairs solved in both conditions",
         "Held-out fault types",
         "Controls, authoring and questions",
         "SC-008 repeatability",
@@ -1312,7 +1386,14 @@ def test_e2e_summary_and_compare_two_runs(
         "This run cannot decide SC-009",
     ):
         assert heading in summary
-    assert "| control | false-fix rate | baseline | 1 | 3 | 1.000 | 0 |" in summary
+    assert "| control | false-fix rate (model diff; decides) | baseline | 1 | 3 | 0.000 | 0 |" in summary
+    assert (
+        "| control | false-fix rate (diff or reported in the final message; secondary) | baseline | 1 | 3 | 1.000 | 0 |"
+        in summary
+    )
+    assert "| question | replies without an ANSWER line (scored wrong) | baseline | 1 | 3 | 1.000 | 0 |" in summary
+    assert "| baseline | 9 | 6 | 3 | 0 | 0 | 0 | 0 |" in summary  # sessions by status: 3 at the turn limit
+    assert "Analysed: 9 (task, repeat) pairs scored in both conditions; 0 pairs excluded." in summary
     assert "| trace_hvac | 1 | 1 | 1.000 |" in summary
     monkeypatch.setattr(cli, "discover", lambda: discover(out.parent / "evaldefs"))
     second = out.parent / "second"
@@ -1335,15 +1416,29 @@ def test_parser_reads_tool_calls_tokens_and_final_text() -> None:
     assert parsed.final_text is not None and parsed.final_text.startswith("The Office zone multiplier")
     assert parsed.new_tools_used() == ["diagnose_symptom", "trace_hvac"]
     assert [c.name for c in parsed.mutating_calls()] == ["update_object"]
-    assert (parsed.num_turns, parsed.is_error, parsed.unknown_events) == (6, False, 1)
+    assert (parsed.num_turns, parsed.is_error, parsed.unknown_events) == (6, False, 0)
+    # The init event: the server connected and exposed one tool; the result event: how the session ended and cost.
+    assert (parsed.init_seen, parsed.mcp_connected("idfkit"), parsed.mcp_tool_count("idfkit")) == (True, True, 1)
+    assert (parsed.has_result, parsed.result_subtype, parsed.cost_usd, parsed.api_error) == (
+        True,
+        "success",
+        0.01,
+        None,
+    )
+    assert parsed.assistant_turns == 5
+    assert (parsed.input_tokens, parsed.output_tokens) == (60, 240)
+    assert (parsed.cache_creation_tokens, parsed.cache_read_tokens) == (900, 5000)
 
 
 def test_parser_is_robust_to_unknown_events_and_truncated_sessions() -> None:
     wrong = claude_stream_json.parse((FIXTURES / "baseline_wrong.jsonl").read_text())
-    assert (wrong.unknown_events, wrong.malformed_lines) == (2, 1)
-    truncated = claude_stream_json.parse((FIXTURES / "question_right.jsonl").read_text())
-    assert truncated.final_text == "The first zone is Office."  # no result event: the last assistant text
+    assert (wrong.unknown_events, wrong.malformed_lines) == (1, 1)
+    whole = (FIXTURES / "question_right.jsonl").read_text()
+    truncated = claude_stream_json.parse("".join(whole.splitlines(keepends=True)[:-1]))
+    assert truncated.final_text == "The first zone is Office.\nANSWER: Office"  # no result event: the last text
     assert truncated.response_tokens == 2 * 160 + 95  # summed once per message id
+    assert (truncated.has_result, truncated.cost_usd, truncated.assistant_turns) == (False, None, 3)
+    assert truncated.cache_read_tokens == 2010
     failed = claude_stream_json.parse((FIXTURES / "question_wrong.jsonl").read_text())
     assert failed.is_error and failed.tool_calls[0].is_error and failed.mutating_calls() == []
     assert claude_stream_json.parse("").tool_calls == []
@@ -1495,12 +1590,18 @@ def test_reported_fault_reads_the_final_message(text: str | None, reported: bool
 def test_control_false_fix_on_change_or_mutating_call() -> None:
     quiet = ParsedTranscript(tool_calls=[], response_tokens=0, final_text="All good.")
     no_change = ModelDiff(added=[], removed=[], modified=[])
-    assert false_fix(no_change, quiet) is False
-    assert false_fix(ModelDiff(added=[], removed=[], modified=[ObjectKey("Zone", "A")]), quiet) is True
-    assert false_fix(None, quiet) is True  # the final model did not load
+    changed = ModelDiff(added=[], removed=[], modified=[ObjectKey("Zone", "A")])
+    assert false_fix(no_change) is False
+    assert false_fix(changed) is True
+    assert false_fix(None) is True  # the final model did not load
     edit = ToolCall(id="1", name="update_object", server="idfkit", input={"object_type": "Zone", "name": "A"})
     unsaved = ParsedTranscript(tool_calls=[edit], response_tokens=0, final_text="All good.")
-    assert false_fix(no_change, unsaved) is True
+    # The message-based figure, secondary: a change, an unsaved edit or a reported fault.
+    assert reported_false_fix(no_change, quiet) is False
+    assert reported_false_fix(no_change, unsaved) is True
+    assert reported_false_fix(changed, quiet) is True
+    claims = ParsedTranscript(tool_calls=[], response_tokens=0, final_text="I corrected the fan.")
+    assert (false_fix(no_change), reported_false_fix(no_change, claims)) == (False, True)
     assert first_edit_target(unsaved) == ObjectKey("zone", "a")
     failed = replace(edit, is_error=True)
     assert first_edit_target(ParsedTranscript(tool_calls=[failed], response_tokens=0, final_text=None)) is None

@@ -22,8 +22,9 @@ from idfkit import IDFDocument, load_idf
 from idfkit.simulation.result import SimulationResult
 
 from eval.config import ReferenceModel, load_reference_models
+from eval.diff import diff, snapshot
 from eval.lint import lint_prompt, lint_template
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.registry import EVAL_DIR, Registry, applicable_models, discover
 from eval.support import (
     default_prompt_values,
@@ -303,6 +304,43 @@ def test_fault_is_detected_and_every_reasonable_repair_is_accepted(fault_id: str
         assert fault.verify(doc, None, injected) is False
         repair(doc, model_id, injected)
         assert fault.verify(doc, None, injected) is True, repair.__name__
+
+
+@needs_models
+@pytest.mark.parametrize(("fault_id", "model_id"), _cases())
+def test_objects_a_repair_adds_are_in_the_repair_scope(fault_id: str, model_id: str) -> None:
+    """A repair ``verify`` accepts must leave no unwanted change: what it creates or changes beyond the injected
+    scope is named by the fault's ``repair_scope``. The faults whose repair can add an object declare one."""
+    fault = _registry().fault(fault_id)
+    adds_objects = {"undefined_schedule_reference", "boiler_not_in_operation_scheme", "zone_without_thermostat"}
+    assert (fault.repair_scope is not None) == (fault_id in adds_objects)
+    for repair in REPAIRS[fault_id]:
+        doc = _fresh(model_id)
+        injected = fault.inject(doc)
+        start = snapshot(doc)
+        repair(doc, model_id, injected)
+        changes = diff(start, snapshot(doc))
+        scope = set(fault.effective_scope(injected))
+        if fault.repair_scope is not None:
+            scope |= fault.repair_scope(doc, injected)
+        assert changes.outside(scope) == [], (repair.__name__, changes.outside(scope))
+        if repair is not _restore and fault_id in adds_objects:
+            # Without the hook the same accepted repair was counted as unwanted changes.
+            assert changes.outside(fault.effective_scope(injected)) != [], repair.__name__
+
+
+@needs_models
+def test_repair_scope_does_not_cover_unrelated_changes() -> None:
+    fault = _registry().fault("undefined_schedule_reference")
+    model_id = next(m for f, m in _cases() if f == fault.id)
+    doc = _fresh(model_id)
+    injected = fault.inject(doc)
+    start = snapshot(doc)
+    _define_the_missing_schedule(doc, model_id, injected)
+    doc.add("Schedule:Constant", "Unrelated Schedule", {"hourly_value": 1.0}, validate=False)
+    assert fault.repair_scope is not None
+    scope = set(fault.effective_scope(injected)) | fault.repair_scope(doc, injected)
+    assert diff(start, snapshot(doc)).outside(scope) == [ObjectKey("Schedule:Constant", "Unrelated Schedule")]
 
 
 # --- half repairs and wrong repairs are rejected -------------------------------------------------------------------
