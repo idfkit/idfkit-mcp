@@ -367,6 +367,8 @@ class EvaluationRun:
     total_cost_usd: float | None = None
     restricted_to_baseline_hard: bool = False
     weather: str | None = None
+    withheld_tools: list[str] = field(default_factory=list[str])
+    """Server tools neither condition could call (the runner's ``withheld_tools``)."""
 
     def __post_init__(self) -> None:
         _check_literal(self.baseline_kind, BaselineKind, "EvaluationRun.baseline_kind")
@@ -419,6 +421,7 @@ class EvaluationRun:
             total_cost_usd=_opt_float(data, "total_cost_usd"),
             restricted_to_baseline_hard=_opt(data, "restricted_to_baseline_hard", bool) or False,
             weather=_opt(data, "weather", str),
+            withheld_tools=_str_list(data, "withheld_tools") if "withheld_tools" in data else [],
         )
 
 

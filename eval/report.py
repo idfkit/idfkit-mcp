@@ -222,6 +222,10 @@ def _facts(run: EvaluationRun) -> list[str]:
         ("treatment revision", run.treatment_revision),
         ("treatment command", f"`{run.treatment_command}`" if run.treatment_command else "-"),
         ("ablation", f"yes, disallowed: {', '.join(run.disallowed_tools)}" if run.ablation else "no"),
+        (
+            "withheld from both conditions",
+            ", ".join(run.withheld_tools) if run.withheld_tools else "nothing",
+        ),
         ("repeats", run.repeats),
         (
             "schedule",

@@ -950,3 +950,18 @@ def test_cli_run_rejects_a_question_without_the_instruction(
     code, out, log = _harness(tmp_path, monkeypatch)
     assert code == 2 and log == [] and not (out / "outcomes.jsonl").exists()
     assert "a question prompt must end with" in capsys.readouterr().err
+
+
+def test_withheld_tools_restrict_both_conditions_and_are_not_an_ablation() -> None:
+    """A no-simulation run keeps both conditions and withholds the same tools from each."""
+    from eval.config import load_runner
+    from eval.runner import build_argv
+
+    runners = Path(__file__).resolve().parents[1] / "eval" / "runners"
+    no_sim = load_runner(runners / "claude_code_no_simulation.toml")
+    assert no_sim.withheld_tools == ["run_simulation"]
+    assert not no_sim.ablation
+    argv = build_argv(no_sim, prompt="p", mcp_config=Path("m.json"), disallowed_tools=no_sim.withheld_tools)
+    assert argv[-2:] == ["--disallowedTools", "mcp__idfkit__run_simulation"]
+    assert load_runner(runners / "claude_code.toml").withheld_tools == []
+    assert load_runner(runners / "claude_code_haiku.toml").model == "claude-haiku-5-5"

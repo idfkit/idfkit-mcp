@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -56,6 +56,10 @@ class RunnerConfig:
     """The agent CLI's option that selects the model. When set and ``model`` is not ``"unset"``, it is passed."""
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     """Wall-clock limit of one agent invocation; the process group is killed when it is exceeded."""
+    withheld_tools: list[str] = field(default_factory=list[str])
+    """Server tools neither condition may call, for a run that asks what the feature is worth without them (for
+    example ``run_simulation``: a client with no EnergyPlus). Unlike ``disallowed_tools`` this is not an ablation:
+    the baseline and the treatment are both run, and both are restricted alike."""
 
     @property
     def ablation(self) -> bool:
@@ -124,6 +128,7 @@ def load_runner(path: Path) -> RunnerConfig:
         max_turns_flag=_optional_str(data, "max_turns_flag", path),
         model_flag=_optional_str(data, "model_flag", path),
         timeout_seconds=timeout,
+        withheld_tools=_str_list(data, "withheld_tools", path) if "withheld_tools" in data else [],
     )
 
 

@@ -256,6 +256,7 @@ def execute_run(config: RunConfig, plan: Sequence[PlannedTask]) -> int:
                 baseline_idfkit=conditions.baseline_idfkit if config.baseline_command is None else "",
                 treatment_revision=conditions.treatment_revision,
                 disallowed_tools=list(config.runner.disallowed_tools),
+                withheld_tools=list(config.runner.withheld_tools),
                 repeats=config.repeats,
                 bootstrap_seed=config.bootstrap_seed,
                 bootstrap_resamples=config.bootstrap_resamples,
@@ -278,14 +279,16 @@ def execute_run(config: RunConfig, plan: Sequence[PlannedTask]) -> int:
                 _check_resumable(previous, run, config.out_dir)
                 run = replace(run, started_at=previous.started_at)
             if conditions.baseline is not None:
+                withheld = list(config.runner.withheld_tools)
                 arms: list[Arm] = [
-                    ("baseline", conditions.baseline, []),
-                    ("treatment", conditions.treatment, []),
+                    ("baseline", conditions.baseline, withheld),
+                    ("treatment", conditions.treatment, withheld),
                 ]
             else:
+                withheld = list(config.runner.withheld_tools)
                 arms = [
-                    ("treatment", conditions.treatment, []),
-                    ("ablation", conditions.treatment, list(config.runner.disallowed_tools)),
+                    ("treatment", conditions.treatment, withheld),
+                    ("ablation", conditions.treatment, [*withheld, *config.runner.disallowed_tools]),
                 ]
             stopped = _run_all(config, tasks, arms, run, workroot)
         outcomes = _ordered(read_outcomes(config.out_dir / OUTCOMES_FILE), tasks, arms)
@@ -341,7 +344,14 @@ def _open_out_dir(config: RunConfig) -> EvaluationRun | None:
 
 def _check_resumable(previous: EvaluationRun, run: EvaluationRun, out_dir: Path) -> None:
     """A resumed run must measure the same thing: same agent model, same servers, same tool restrictions."""
-    fields = ("model_identifier", "baseline_kind", "baseline_sha", "treatment_revision", "disallowed_tools")
+    fields = (
+        "model_identifier",
+        "baseline_kind",
+        "baseline_sha",
+        "treatment_revision",
+        "disallowed_tools",
+        "withheld_tools",
+    )
     changed = [name for name in fields if getattr(previous, name) != getattr(run, name)]
     if changed:
         shown = ", ".join(f"{name}: {getattr(previous, name)!r} then, {getattr(run, name)!r} now" for name in changed)

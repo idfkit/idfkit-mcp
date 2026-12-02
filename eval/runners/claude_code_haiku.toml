@@ -1,0 +1,33 @@
+# Runner for the second-agent runs (specification 014, T167). Identical to claude_code.toml except for the model.
+#
+# Runner configuration (contracts/eval-harness.md, "Runner configuration"). The harness writes
+# {mcp_config} per condition, pointing at the baseline or the treatment server, and substitutes
+# {prompt} with the rendered task prompt. No LLM SDK is imported.
+#
+# Beyond the contract's example: Claude Code needs --verbose for stream-json in print mode;
+# --strict-mcp-config keeps the user's own MCP servers out of the run; --allowedTools pre-approves
+# the server's tools, which print mode would otherwise deny. The server is named "idfkit" in the
+# generated config, so its tools arrive as mcp__idfkit__<tool>.
+#
+# The agent sees only the server's tools: --setting-sources "" keeps the maintainer's own settings, plugins,
+# skills and CLAUDE.md out of the run, --tools "" removes Claude Code's built-in tools (file editing, shell,
+# web), and --system-prompt replaces Claude Code's default prompt with one fixed sentence. Without them each
+# call carried about 41,000 tokens of the maintainer's setup, re-read on every turn, and the agent could edit
+# the model file directly instead of through the server. --bare is not used: it disables subscription login.
+name = "claude-code-headless-haiku"
+command = [
+    "claude", "-p", "{prompt}",
+    "--setting-sources", "", "--tools", "",
+    "--system-prompt", "You are an assistant that edits EnergyPlus building energy models through the idfkit tools. Work only through those tools.",
+    "--mcp-config", "{mcp_config}", "--strict-mcp-config",
+    "--allowedTools", "mcp__idfkit",
+    "--output-format", "stream-json", "--verbose",
+]
+model = "claude-haiku-5-5"                   # set to the agent model identifier before a run; recorded with the run
+max_turns = 40
+max_turns_flag = "--max-turns"      # appended with max_turns
+model_flag = "--model"              # appended with model unless model = "unset"
+timeout_seconds = 1800              # wall-clock limit per agent invocation
+parse = "claude_stream_json"        # parser that extracts tool calls and token counts
+disallowed_tools = []               # ablation only: tools the agent may not call
+disallowed_flag = "--disallowedTools"
