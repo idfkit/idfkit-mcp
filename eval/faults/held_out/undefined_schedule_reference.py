@@ -18,14 +18,26 @@ by a plausible name that no object in the model has. EnergyPlus 26.2 reports "Ge
 defines, that can be evaluated over a year, and that behaves like a lighting schedule: never negative, not always
 zero, and with a maximum no higher than the original's (or 1, whichever is larger). Restoring the original name
 passes; so does defining a schedule under the new name, or choosing another fractional schedule.
+
+**Repair scope.** The schedule the ``Lights`` object names, with the week and day schedules and type limits it is
+built from: defining it is a repair, not an unwanted change.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
-from eval.support import find, key_of, prompts_template, schedule_stats, sorted_objects, text, unique_name
+from eval.model import FaultType, InjectedFault, ObjectKey
+from eval.support import (
+    find,
+    key_of,
+    prompts_template,
+    schedule_objects,
+    schedule_stats,
+    sorted_objects,
+    text,
+    unique_name,
+)
 
 if TYPE_CHECKING:
     from idfkit.document import AnyIDFDocument
@@ -65,6 +77,11 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: Injec
     return stats.minimum >= -TOLERANCE and 0 < stats.maximum <= ceiling + TOLERANCE
 
 
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    gain = find(doc, GAIN, injected.details["object_name"])
+    return schedule_objects(doc, text(gain, FIELD)) if gain is not None else set()
+
+
 FAULT = FaultType(
     id="undefined_schedule_reference",
     layer="topology",
@@ -76,4 +93,5 @@ FAULT = FaultType(
     needs_energyplus=False,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

@@ -3,6 +3,7 @@
 ```bash
 uv run python -m eval run --treatment "uv run idfkit-mcp" --out eval/runs/<run_id>/ [...]
 uv run python -m eval compare eval/runs/<a>/ [eval/runs/<b>/]
+uv run python -m eval rescore --out eval/runs/<run_id>/
 uv run python -m eval list-faults [--check-held-out]
 ```
 
@@ -13,7 +14,7 @@ fails the lint, and for ``list-faults --check-held-out`` an invalid held-out fau
 (an invalid held-out fault is reported and counted with the designed faults), lints every template, plans the
 tasks over the reference models, then hands the plan to ``execute.execute_run``, which injects, renders and lints
 every prompt before any agent runs, runs both conditions and writes the run directory (``run.json``,
-``outcomes.jsonl``, ``tasks.jsonl``, ``transcripts/``, ``summary.md``). ``compare`` (re)writes ``summary.md`` of
+``outcomes.jsonl``, ``tasks.jsonl``, ``sessions/``, ``summary.md``). ``compare`` (re)writes ``summary.md`` of
 each run it reads; with two runs, the second one's summary gains the slice delta.
 
 The default baseline (``eval/baseline.toml``, kind ``feature_off``) is the treatment command with
@@ -26,6 +27,12 @@ Options beyond the contract, all optional: ``--baseline`` (named in the contract
 ``--seed`` (the bootstrap seed recorded in run.json; random when omitted), ``--idfkit-repo`` / ``--idfkit-ref`` (the
 idfkit checkout and ref the held-out check reads), ``--energyplus-dir``, ``--example-files`` and ``--weather`` (the
 weather file of the harness's verification simulations; design days only when omitted).
+
+A long run (see ``eval.execute``): ``run`` on an existing ``--out`` directory resumes it, skipping the sessions
+already recorded; ``--fresh`` starts over instead. ``--jobs N`` keeps N (task, repeat) units in flight.
+``--max-cost-usd X`` stops starting units once the recorded cost reaches X and leaves the run resumable.
+``rescore --out <dir>`` recomputes ``outcomes.jsonl`` and ``summary.md`` from the sessions kept under
+``<dir>/sessions/``, without running an agent.
 """
 
 from __future__ import annotations
@@ -45,7 +52,7 @@ from eval.config import (
     load_reference_models,
     load_runner,
 )
-from eval.execute import RunConfig, execute_pilot, execute_run, load_solved
+from eval.execute import RunConfig, execute_pilot, execute_run, load_solved, rescore_run
 from eval.held_out import GitError, HeldOutReport, check_held_out
 from eval.lint import PromptLintError, check_prompt
 from eval.model import MIN_REPEATS, BaselineKind, EvaluationRun, load_run
@@ -84,6 +91,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PILOT_DIR",
         help="drop the fault, question and authoring tasks a pilot's baseline fixed; controls are kept",
+    )
+
+    run.add_argument("--fresh", action="store_true", help="discard an earlier run in --out instead of resuming it")
+    run.add_argument("--jobs", type=int, default=1, metavar="N", help="(task, repeat) units in flight (default 1)")
+    run.add_argument(
+        "--max-cost-usd",
+        type=float,
+        default=None,
+        metavar="X",
+        help="stop starting new units once the recorded cost reaches X; the run stays resumable",
+    )
+
+    rescore = sub.add_parser("rescore", help="recompute outcomes and summary from the kept sessions; no agent runs")
+    rescore.add_argument("--out", type=Path, required=True, help="the run directory to rescore")
+    rescore.add_argument("--energyplus-dir", type=Path, default=None, help="EnergyPlus install (default: discovered)")
+    rescore.add_argument(
+        "--weather", type=Path, default=None, help="EPW for verification simulations (default: the run's)"
     )
 
     pilot = sub.add_parser("pilot", help="run the baseline once per task to find tasks it already solves")
@@ -140,6 +164,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_pilot(args)
         if args.command == "compare":
             return cmd_compare(args.runs)
+        if args.command == "rescore":
+            return rescore_run(
+                args.out, discover(), energyplus_dir=find_energyplus_dir(args.energyplus_dir), weather=args.weather
+            )
         return cmd_list_faults(args)
     except (ConfigError, GitError, PromptLintError) as exc:
         _err(f"error: {exc}")
@@ -246,6 +274,10 @@ def prepare_run(args: argparse.Namespace, *, pilot: bool = False) -> RunConfig:
         energyplus_dir=energyplus_dir,
         example_files=example_files,
         weather=weather,
+        jobs=getattr(args, "jobs", 1),
+        max_cost_usd=getattr(args, "max_cost_usd", None),
+        fresh=getattr(args, "fresh", False),
+        skip_solved=getattr(args, "skip_solved", None) is not None,
     )
 
 
@@ -263,11 +295,11 @@ def lint_definitions(config: RunConfig) -> None:
     """Lint every template before anything runs: prompts.toml, and each selected fault's and task's template
     (with its own id). Rendered prompts are linted again by the runner, with the injected names."""
     for name, template in config.prompts.items():
-        check_prompt(f"prompts.toml {name}", template)
+        check_prompt(f"prompts.toml {name}", template, question=name.startswith("question."))
     for entry in config.selection.faults:
-        check_prompt(f"fault {entry.fault.id}", entry.fault.prompt_template, fault_id=entry.fault.id)
+        check_prompt(f"fault {entry.fault.id}", entry.fault.prompt_template, fault_id=entry.fault.id, question=False)
     for spec in config.selection.tasks:
-        check_prompt(f"{spec.kind} task {spec.id}", spec.prompt_template)
+        check_prompt(f"{spec.kind} task {spec.id}", spec.prompt_template, question=spec.kind == "question")
 
 
 def find_energyplus_dir(explicit: Path | None) -> Path | None:

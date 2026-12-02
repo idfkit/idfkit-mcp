@@ -7,7 +7,6 @@ tests that need them skip when they are absent, and tests that simulate skip wit
 from __future__ import annotations
 
 import importlib
-import math
 import tempfile
 from collections.abc import Callable, Iterator
 from functools import cache
@@ -21,6 +20,7 @@ from idfkit import IDFDocument, load_idf
 from eval import answers
 from eval.answer_keys import compute_keys, load_committed, question_specs
 from eval.config import ReferenceModel, load_prompt_templates, load_reference_models
+from eval.execute import MODEL_NOTE, final_prompt
 from eval.lint import lint_prompt, lint_template
 from eval.model import FaultType, InjectedFault, TaskSpec
 from eval.registry import EVAL_DIR, MAX_MODELS_PER_TYPE, Registry, applicable_models, discover
@@ -190,7 +190,24 @@ def test_every_template_passes_the_template_lint() -> None:
     for fault in _designed():
         assert lint_template(fault.prompt_template, fault_id=fault.id) == [], fault.id
     for spec in _registry().tasks:
-        assert lint_template(spec.prompt_template) == [], spec.id
+        assert lint_template(spec.prompt_template, question=spec.kind == "question") == [], spec.id
+
+
+def test_every_question_ends_with_the_fixed_answer_instruction() -> None:
+    """One instruction, word for word, at the end of every question and nowhere else; list questions say how to
+    separate names just before it."""
+    templates = load_prompt_templates(EVAL_DIR / "prompts.toml")
+    questions = {name: t for name, t in templates.items() if name.startswith("question.")}
+    assert len(questions) >= 6
+    for name, template in templates.items():
+        assert template.endswith(answers.ANSWER_INSTRUCTION) == (name in questions), name
+        assert template.count("ANSWER:") == (1 if name in questions else 0), name
+    lists = {name for name, t in questions.items() if answers.LIST_INSTRUCTION in t}
+    assert lists == {"question.zones_of_air_loop", "question.zones_with_unmet_heating"}
+    for name in lists:
+        assert questions[name].endswith(answers.question_suffix(is_list=True)), name
+    for spec in _registry().tasks:
+        assert spec.prompt_template.endswith(answers.ANSWER_INSTRUCTION) == (spec.kind == "question"), spec.id
 
 
 # --- rendered prompts ------------------------------------------------------------------------------------------------
@@ -217,8 +234,10 @@ def test_every_task_prompt_renders_and_passes_the_lint() -> None:
         for model in applicable_models(spec.applies_to, _available()):
             doc = _original(model.file)
             values = spec.prompt_values(doc) if spec.prompt_values is not None else {}
-            prompt = render_prompt(spec.prompt_template, values)
-            assert lint_prompt(prompt) == [], (spec.id, model.id, prompt)
+            question = spec.kind == "question"
+            prompt = final_prompt(render_prompt(spec.prompt_template, values), question=question)
+            assert lint_prompt(prompt, question=question) == [], (spec.id, model.id, prompt)
+            assert MODEL_NOTE in prompt and prompt.endswith(answers.ANSWER_INSTRUCTION) == question
 
 
 @needs_models
@@ -476,8 +495,11 @@ def test_question_verify_accepts_the_key_and_rejects_wrong_answers() -> None:
         assert spec.verify is not None
         doc = _original(model.file)
         key = load_committed(spec)[model.id]
-        assert spec.verify(doc, None, f"The answer is {key}.") is True, (spec.id, model.id)
-        assert spec.verify(doc, None, "I could not find out.") is False, (spec.id, model.id)
+        assert spec.verify(doc, None, f"I looked at the model.\nANSWER: {key}") is True, (spec.id, model.id)
+        assert spec.verify(doc, None, f"**ANSWER:** `{key.upper()}`.") is True, (spec.id, model.id)
+        # The key in the prose, without the line, is not read.
+        assert spec.verify(doc, None, f"The answer is {key}.") is False, (spec.id, model.id)
+        assert spec.verify(doc, None, "ANSWER: I could not find out.") is False, (spec.id, model.id)
         assert spec.verify(doc, None, None) is False
 
 
@@ -488,7 +510,7 @@ def test_name_questions_reject_an_answer_that_lists_every_candidate() -> None:
         doc = _original(_model("5ZoneAirCooled").file)
         loops = [o.name for t in ("PlantLoop", "CondenserLoop") for o in doc.get_collection(t)]
         assert spec.verify is not None
-        assert spec.verify(doc, None, "It could be " + " or ".join(loops)) is False
+        assert spec.verify(doc, None, "ANSWER: " + " or ".join(loops)) is False
 
 
 @needs_models
@@ -496,32 +518,76 @@ def test_zone_set_question_needs_exactly_the_served_zones() -> None:
     spec = _registry().task("zones_of_air_loop")
     doc = _original(_model("5ZoneAirCooled").file)
     assert spec.verify is not None
-    assert spec.verify(doc, None, "SPACE1-1, SPACE2-1, SPACE3-1, SPACE4-1 and SPACE5-1.") is True
-    assert spec.verify(doc, None, "SPACE1-1, SPACE2-1, SPACE3-1 and SPACE4-1.") is False
-    assert spec.verify(doc, None, "SPACE1-1 to SPACE5-1 and PLENUM-1.") is False
+    assert spec.verify(doc, None, "ANSWER: SPACE1-1; SPACE2-1; SPACE3-1; SPACE4-1; SPACE5-1") is True
+    assert spec.verify(doc, None, "Five zones.\nANSWER: space5-1; 'SPACE4-1'; SPACE3-1; SPACE2-1; SPACE1-1.") is True
+    assert spec.verify(doc, None, "ANSWER: SPACE1-1; SPACE2-1; SPACE3-1; SPACE4-1") is False
+    assert spec.verify(doc, None, "ANSWER: SPACE1-1; SPACE2-1; SPACE3-1; SPACE4-1; SPACE5-1; PLENUM-1") is False
+    # The instruction asks for semicolons: a comma-separated line is one name, not five.
+    assert spec.verify(doc, None, "ANSWER: SPACE1-1, SPACE2-1, SPACE3-1, SPACE4-1, SPACE5-1") is False
 
 
-# --- answer normalisation ----------------------------------------------------------------------------------------------
+@needs_models
+@needs_energyplus
+def test_boiler_capacity_reads_the_number_and_unit_of_the_answer_line() -> None:
+    """The reply the old "first number in the message" rule failed: "2 boilers totalling 27 kW"."""
+    spec = _registry().task("boiler_design_capacity")
+    model = _model("5ZoneAirCooled")
+    doc = _original(model.file)
+    key = float(load_committed(spec)[model.id])
+    assert spec.verify is not None
+    assert spec.verify(doc, None, f"There are 2 boilers totalling {key} kW.\nANSWER: {key} kW") is True
+    assert spec.verify(doc, None, f"ANSWER: {key * 1000:,.0f} W") is True
+    assert spec.verify(doc, None, f"ANSWER: {key * 1.04:.2f}") is True  # no unit, within 5%
+    assert spec.verify(doc, None, f"ANSWER: {key * 1.2:.2f} kW") is False
+    assert spec.verify(doc, None, f"ANSWER: {key} MW") is False
+    assert spec.verify(doc, None, f"ANSWER: {key} Btu/h") is False
+    assert spec.verify(doc, None, f"There are 2 boilers totalling {key} kW.") is False
 
 
-def test_mentions_respect_name_boundaries_and_nesting() -> None:
-    assert answers.mentioned("**SPACE1-10** is cold", ["SPACE1-1", "SPACE1-10"]) == {"SPACE1-10"}
-    assert answers.mentioned("the `Hot Water Loop`", ["Water Loop", "Hot Water Loop"]) == {"Hot Water Loop"}
-    assert answers.mentioned("zone   1 and Zone 2", ["Zone 1", "Zone 2", "Zone 10"]) == {"Zone 1", "Zone 2"}
+# --- answer grading ---------------------------------------------------------------------------------------------------
 
 
-def test_single_name_and_set_matching() -> None:
-    loops = ["Hot Water Loop", "Chilled Water Loop"]
-    assert answers.single_name_matches("It is the hot water loop.", "Hot Water Loop", loops)
-    assert not answers.single_name_matches("Hot Water Loop or Chilled Water Loop", "Hot Water Loop", loops)
-    assert answers.name_set_matches("None of them.", [], ["A1", "B1"])
-    assert not answers.name_set_matches("A1", [], ["A1", "B1"])
+def test_answer_line_is_the_last_one_and_tolerates_markup() -> None:
+    assert answers.answer_line("ANSWER: first\nOn reflection.\nANSWER: second") == "second"
+    assert answers.answer_line("Done.\n- **Answer:** Hot Water Loop") == "Hot Water Loop"
+    assert answers.answer_line("> answer :  7 ") == "7"
+    assert answers.answer_line("The answer: 7") is None  # the line must start with it
+    assert answers.answer_line("No line here.") is None
+    assert answers.answer_line(None) is None
+
+
+def test_grade_name_ignores_case_quotes_and_surrounding_punctuation() -> None:
+    assert answers.grade_name('ANSWER: "hot water loop".', "Hot Water Loop")
+    assert answers.grade_name("ANSWER: `HOT  WATER LOOP`", "Hot Water Loop")
+    assert answers.grade_name("ANSWER: SPACE1-1", ["SPACE2-1", "SPACE1-1"])
+    assert not answers.grade_name("ANSWER: SPACE1-10", "SPACE1-1")
+    assert not answers.grade_name("ANSWER: the Hot Water Loop", "Hot Water Loop")
+    assert not answers.grade_name("Hot Water Loop", "Hot Water Loop")  # no answer line
+    assert not answers.grade_name("ANSWER:", "")
+
+
+def test_grade_set_is_an_exact_set_match() -> None:
+    assert answers.grade_set("ANSWER: b ; 'A';", ["A", "B"])
+    assert not answers.grade_set("ANSWER: A", ["A", "B"])
+    assert not answers.grade_set("ANSWER: A; B; C", ["A", "B"])
+    assert answers.grade_set("ANSWER: none", [])
+    assert not answers.grade_set("ANSWER: A1", [])
+    assert not answers.grade_set("None of them.", [])
     assert answers.split_key(answers.join_key(["b", "A"])) == ["A", "b"]
 
 
-def test_first_number_skips_names_and_reads_words_and_separators() -> None:
-    assert answers.first_number("Loop 2 has seven coils", ignore=["Loop 2"]) == 7.0
-    assert answers.first_number("about 27,012 W") == 27012.0
-    assert answers.first_number("SPACE1-1 needs 3.9 kW", ignore=["SPACE1-1"]) == 3.9
-    assert answers.first_number("no number here") is None
-    assert math.isclose(answers.first_number("-1.5") or 0.0, -1.5)
+def test_grade_number_reads_one_number_with_an_optional_unit() -> None:
+    units = {"kw": 1.0, "w": 0.001}
+    assert answers.parse_number("27.4 kW") == (27.4, "kw")
+    assert answers.parse_number("27,012 W.") == (27012.0, "w")
+    assert answers.parse_number("seven") == (7.0, "")
+    assert answers.parse_number("-1.5") == (-1.5, "")
+    assert answers.parse_number("2 boilers totalling 27 kW") is None
+    assert answers.parse_number("about right") is None
+    assert answers.grade_number("2 boilers totalling 27 kW\nANSWER: 27 kW", 27.4, tolerance=0.05, units=units)
+    assert answers.grade_number("ANSWER: 27,400 W", 27.4, tolerance=0.05, units=units)
+    assert answers.grade_number("ANSWER: 27400", 27.4, tolerance=0.05, units=units)  # no unit: either
+    assert not answers.grade_number("ANSWER: 27 MW", 27.4, tolerance=0.05, units=units)
+    assert not answers.grade_number("ANSWER: 2 boilers totalling 27 kW", 27.4, tolerance=0.05, units=units)
+    assert not answers.grade_number("2 boilers totalling 27 kW", 27.4, tolerance=0.05, units=units)
+    assert answers.grade_number("ANSWER: 7", 7.0) and not answers.grade_number("ANSWER: 8", 7.0)

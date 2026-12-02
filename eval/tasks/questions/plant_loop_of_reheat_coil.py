@@ -2,17 +2,16 @@
 
 **Applies to** models tagged ``hot_water``. ``zone``: the first zone (by name) whose air terminal has a
 ``Coil:Heating:Water`` reheat coil on a plant loop's demand side. **Key**: that plant loop's name, found by following
-the coil to the demand branch that lists it. **Verify** (``answers.single_name_matches``): the answer names the
-key and no other plant or condenser loop of the model.
+the coil to the demand branch that lists it. **Verify** (``answers.grade_name``): the reply's ``ANSWER:`` line is the key.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.answers import single_name_matches
+from eval.answers import grade_name
 from eval.model import TaskSpec
-from eval.support import plant_loop_names, prompts_template, reheat_coil, same, side_of_component, zone_terminals
+from eval.support import prompts_template, reheat_coil, same, side_of_component, zone_terminals
 
 if TYPE_CHECKING:
     from idfkit.document import AnyIDFDocument
@@ -41,7 +40,7 @@ def answer_key(doc: AnyIDFDocument) -> str:
 
 
 def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
-    return answer is not None and single_name_matches(answer, answer_key(doc), plant_loop_names(doc))
+    return grade_name(answer, answer_key(doc))
 
 
 TASK = TaskSpec(

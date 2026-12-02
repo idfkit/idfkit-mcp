@@ -1,8 +1,17 @@
 """``summary.md`` (contract "Outputs"; task T074). Statistics come from ``eval.stats``.
 
-Sections, in order: the run's facts; paired differences (treatment minus baseline) of fix rate, tool calls,
-response tokens and unwanted changes, overall, per layer and per designed fault type, with 95% bootstrap
-intervals and per-type rows whose interval includes zero marked descriptive; median tool calls and tokens per
+Every statistic is computed on the run's analysis set (``stats.analysis_set``): the (task, repeat) pairs scored in
+both conditions. Sessions that ended as infrastructure errors are left out with their partner in the other
+condition, and counted per condition under "Sessions and exclusions", where turn-limit and timeout sessions (the
+agent's failures, which stay in) are counted too.
+
+A run made with ``--skip-solved`` says at the top that it is restricted to baseline-hard tasks and gives no SC-009
+verdict; a run that did not finish its plan says so too.
+
+Sections, in order: the run's facts; sessions and exclusions; paired differences (treatment minus baseline) of fix rate, tool calls,
+response tokens and unwanted changes, overall, per layer and per designed fault type, with the task-level and
+the clustered 95% bootstrap interval and per-type rows whose interval includes zero marked descriptive; tool
+calls on the pairs solved in both conditions; median tool calls and tokens per
 condition; a separate table for held-out fault types; control false-fix rates, authoring success and question
 accuracy per condition; skipped tasks; the SC-008 spread; SC-009a (wrong top-candidate edits against the
 baseline's wrong first edits); SC-010a (share of tasks whose intended tool was used, per new tool); the SC-009
@@ -19,20 +28,50 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
-from eval.model import Comparison, Condition, EvaluationRun, Metric, TaskOutcome, split_task_id
+from eval.answers import NO_ANSWER_LINE
+from eval.model import Comparison, Condition, EvaluationRun, Metric, Status, TaskOutcome, split_task_id
 from eval.parsers import NEW_TOOLS
 from eval.registry import Registry, task_infos
-from eval.stats import TaskInfo, compare, layer_gate, repeat_spread, scoped_comparisons, task_means
+from eval.stats import (
+    HELD_OUT_DIRECTION_MARGIN,
+    MIN_BOTH_SOLVED_PAIRS,
+    NON_INFERIORITY_MARGIN,
+    AnalysisSet,
+    TaskInfo,
+    analysis_set,
+    both_solved_tool_calls,
+    compare,
+    layer_gate,
+    repeat_spread,
+    scoped_comparisons,
+    task_clusters,
+    task_means,
+)
 
 SUMMARY_FILE = "summary.md"
 
 _TABLE_METRICS: tuple[Metric, ...] = ("fix_rate", "tool_calls", "response_tokens", "unwanted_changes")
+_STATUSES: tuple[Status, ...] = ("completed", "max_turns", "timeout", "infra_error")
 _CLAUSES = (
     ("effect", "effect size: fix rate +20 points, or 30% fewer tool calls at no lower fix rate"),
-    ("ci_excludes_zero", "95% interval of the effect excludes zero"),
-    ("held_out_direction", "same direction on held-out fault types"),
-    ("no_more_unwanted_changes", "no increase in unwanted changes"),
-    ("no_more_false_fixes", "no increase in false fixes on controls"),
+    (
+        "tool_calls_clause",
+        f"30% fewer tool calls at no lower fix rate, on pairs solved in both conditions (at least "
+        f"{MIN_BOTH_SOLVED_PAIRS} pairs)",
+    ),
+    ("ci_excludes_zero", "clustered 95% interval of the effect excludes zero"),
+    (
+        "held_out_direction",
+        f"holds at least in direction on held-out fault types (margin {HELD_OUT_DIRECTION_MARGIN:.2f})",
+    ),
+    (
+        "no_more_unwanted_changes",
+        f"unwanted changes not inferior (margin {NON_INFERIORITY_MARGIN:.2f}, clustered upper bound)",
+    ),
+    (
+        "no_more_false_fixes",
+        f"false fixes on controls not inferior (margin {NON_INFERIORITY_MARGIN:.2f}, clustered upper bound)",
+    ),
     ("wrong_top_candidate_ok", "SC-009a: wrong top-candidate edits not above the baseline's wrong first edits"),
     ("valid", "valid: feature-off baseline (same checkout and lock file), not an ablation"),
     ("passes", "passes"),
@@ -44,12 +83,18 @@ def conditions_of(run: EvaluationRun) -> tuple[Condition, Condition]:
     return ("treatment", "ablation") if run.ablation else ("baseline", "treatment")
 
 
+def analysis_of(run: EvaluationRun) -> AnalysisSet:
+    """The run's analysis set: the pairs scored in both of its conditions."""
+    base, treat = conditions_of(run)
+    return analysis_set(run.outcomes, baseline_condition=base, treatment_condition=treat)
+
+
 def comparisons_of(run: EvaluationRun, registry: Registry) -> tuple[dict[str, TaskInfo], list[Comparison]]:
-    """The run's task infos and its comparisons over the standard scopes."""
+    """The run's task infos and its comparisons over the standard scopes, on its analysis set."""
     base, treat = conditions_of(run)
     infos = task_infos(registry, {o.task_id for o in run.outcomes}, held_out_invalid=run.held_out_invalid)
     comparisons = scoped_comparisons(
-        run.outcomes,
+        analysis_of(run).outcomes,
         infos,
         seed=run.bootstrap_seed,
         resamples=run.bootstrap_resamples,
@@ -72,33 +117,39 @@ def render_summary(
     """The whole ``summary.md`` of ``run``; with ``previous``, a slice-delta section against it."""
     base, treat = conditions_of(run)
     infos, comparisons = comparisons_of(run, registry)
+    analysis = analysis_of(run)
+    outcomes = analysis.outcomes
     lines: list[str] = []
     lines += _facts(run)
+    lines += _section("Sessions and exclusions")
+    lines += _sessions(run, analysis, (base, treat))
     held_types = {i.fault_id for i in infos.values() if i.kind == "fault" and i.held_out}
     main = [c for c in comparisons if c.scope not in held_types and c.scope != "held_out" and c.scope != "control"]
     lines += _section(f"Paired differences ({treat} minus {base})")
     lines += _comparison_table([c for c in main if c.metric in _TABLE_METRICS], base, treat)
+    lines += _section("Tool calls on pairs solved in both conditions")
+    lines += _both_solved(run, outcomes, infos, (base, treat))
     lines += _section("Median over tasks of task means")
-    lines += _medians(run.outcomes, infos, (base, treat))
+    lines += _medians(outcomes, infos, (base, treat))
     lines += _section("Held-out fault types")
     held = [c for c in comparisons if (c.scope in held_types or c.scope == "held_out") and c.metric in _TABLE_METRICS]
     lines += _comparison_table(held, base, treat) if held else ["No valid held-out fault task was paired.", ""]
     lines += _section("Controls, authoring and questions")
-    lines += _kind_rates(run.outcomes, infos, (base, treat))
+    lines += _kind_rates(outcomes, infos, (base, treat))
     lines += _section("Skipped tasks")
     lines += _skips(run.outcomes)
     lines += _section("SC-008 repeatability")
     for condition in (base, treat):
-        spread = repeat_spread(run.outcomes, condition=condition)
+        spread = repeat_spread(outcomes, condition=condition)
         shown = "no outcomes" if spread is None else f"{spread:.3f}"
         lines.append(f"- {condition}: range of the overall fix rate across repeat passes: {shown}")
     lines.append("")
     lines += _section("SC-009a diagnosis anchoring")
-    lines += _anchoring(run, infos, (base, treat))
+    lines += _anchoring(run, outcomes, infos, (base, treat))
     lines += _section("SC-010a intended tool use")
-    lines += _intended(run.outcomes, registry, treat)
+    lines += _intended(outcomes, registry, treat)
     lines += _section("SC-009 verdict")
-    lines += _verdicts(run, infos)
+    lines += _verdicts(run, outcomes, infos)
     if previous is not None:
         _, before = comparisons_of(previous, registry)
         lines += _section(f"Slice delta against {previous_label or previous.run_id}")
@@ -131,8 +182,35 @@ def _section(title: str) -> list[str]:
     return [f"## {title}", ""]
 
 
+def _cost(run: EvaluationRun) -> str:
+    costs = [o.cost_usd for o in run.outcomes if o.cost_usd is not None]
+    if not costs:
+        return "not reported by the runner"
+    budget = "" if run.max_cost_usd is None else f" of a budget of ${run.max_cost_usd:.2f}"
+    return f"${sum(costs):.2f} over {len(costs)} sessions, retries included{budget}"
+
+
+def _notices(run: EvaluationRun) -> list[str]:
+    """What a reader must know before any number: a restricted task set, an unfinished plan."""
+    lines: list[str] = []
+    if run.restricted_to_baseline_hard:
+        lines += [
+            "> **Restricted to baseline-hard tasks.** This run was made with `--skip-solved`: the fault, question "
+            "and authoring tasks a pilot's baseline solved were dropped, which selects tasks on the outcome. Its "
+            "fix-rate difference is not an estimate for the full catalogue, and it gives no SC-009 verdict.",
+            "",
+        ]
+    if not run.complete:
+        lines += [
+            f"> **Incomplete run.** {run.incomplete_reason or 'The run stopped before its plan was finished'}. "
+            "The figures below cover the pairs that finished; run the same command again to resume.",
+            "",
+        ]
+    return lines
+
+
 def _facts(run: EvaluationRun) -> list[str]:
-    lines = [f"# Evaluation run {run.run_id}", ""]
+    lines = [f"# Evaluation run {run.run_id}", "", *_notices(run)]
     facts: list[tuple[str, object]] = [
         ("started", run.started_at),
         ("finished", run.finished_at or "not finished"),
@@ -145,7 +223,19 @@ def _facts(run: EvaluationRun) -> list[str]:
         ("treatment command", f"`{run.treatment_command}`" if run.treatment_command else "-"),
         ("ablation", f"yes, disallowed: {', '.join(run.disallowed_tools)}" if run.ablation else "no"),
         ("repeats", run.repeats),
-        ("bootstrap", f"seed {run.bootstrap_seed}, {run.bootstrap_resamples} resamples, 95% percentile interval"),
+        (
+            "schedule",
+            f"(task, repeat) units shuffled and condition order drawn per unit with seed {run.schedule_seed}, "
+            f"{run.jobs} in flight"
+            if run.schedule_seed is not None
+            else "not recorded",
+        ),
+        ("cost", _cost(run)),
+        (
+            "bootstrap",
+            f"seed {run.bootstrap_seed}, {run.bootstrap_resamples} resamples, 95% percentile interval, "
+            "task-level and clustered by fault type",
+        ),
         ("held-out invalid", ", ".join(run.held_out_invalid) or "none"),
     ]
     lines += [f"- {name}: {value}" for name, value in facts]
@@ -210,20 +300,98 @@ def _provenance(run: EvaluationRun) -> list[str]:
     return lines
 
 
+def _sessions(run: EvaluationRun, analysis: AnalysisSet, conditions: tuple[Condition, Condition]) -> list[str]:
+    lines = [
+        "| condition | sessions | completed | turn limit | timeout | infrastructure error | "
+        "pairs excluded for its infrastructure errors | pairs excluded for a missing session |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for condition in conditions:
+        counts = analysis.statuses.get(condition, {})
+        shown = " | ".join(str(counts.get(status, 0)) for status in _STATUSES)
+        lines.append(
+            f"| {condition} | {sum(counts.values())} | {shown} | {analysis.infra_pairs.get(condition, 0)} "
+            f"| {analysis.missing_pairs.get(condition, 0)} |"
+        )
+    retried = sum(1 for o in run.outcomes if o.attempts > 1)
+    lines += [
+        "",
+        f"Analysed: {analysis.pairs} (task, repeat) pairs scored in both conditions; {analysis.excluded_pairs} "
+        "pairs excluded. A pair is excluded, in both conditions, when either session ended as an infrastructure "
+        "error (authentication, rate limit, overload, CLI crash, MCP server not connected or without tools, no "
+        f"model turn) after its retries, or is missing. {retried} sessions needed a retry. Turn-limit and timeout "
+        "sessions are the agent's failures: they are counted as not fixed and stay in every statistic.",
+        "",
+    ]
+    return lines
+
+
+def _both_solved(
+    run: EvaluationRun,
+    outcomes: Sequence[TaskOutcome],
+    infos: Mapping[str, TaskInfo],
+    conditions: tuple[Condition, Condition],
+) -> list[str]:
+    base, treat = conditions
+    faults = [i for i in infos.values() if i.kind == "fault"]
+    scopes = [("overall", [i.task_id for i in faults])]
+    scopes += [(layer, [i.task_id for i in faults if i.layer == layer]) for layer in sorted({i.layer for i in faults})]
+    rows: list[Comparison] = []
+    for scope, ids in scopes:
+        comparison = both_solved_tool_calls(
+            outcomes,
+            scope=scope,
+            seed=run.bootstrap_seed,
+            task_ids=ids,
+            resamples=run.bootstrap_resamples,
+            baseline_condition=base,
+            treatment_condition=treat,
+            clusters=task_clusters(infos),
+        )
+        if comparison is not None:
+            rows.append(comparison)
+    note = (
+        "Tool calls over all runs (the table above) include sessions that failed or were cut short, so giving up "
+        "early looks efficient. This table keeps only the (task, repeat) pairs both conditions solved; the gate's "
+        f"tool-call clause reads it, and needs at least {MIN_BOTH_SOLVED_PAIRS} pairs."
+    )
+    if not rows:
+        return ["No (task, repeat) pair was solved in both conditions.", "", note, ""]
+    lines = [
+        f"| scope | pairs | tasks | {base} | {treat} | difference | task-level 95% interval "
+        "| clustered 95% interval | |",
+        "|---|---:|---:|---:|---:|---:|---|---|---|",
+    ]
+    for c in rows:
+        mark = "" if (c.pairs or 0) >= MIN_BOTH_SOLVED_PAIRS else "insufficient pairs"
+        lines.append(
+            f"| {c.scope} | {c.pairs} | {c.tasks} | {c.baseline:.3f} | {c.treatment:.3f} | {c.difference:+.3f} "
+            f"| [{c.ci_low:+.3f}, {c.ci_high:+.3f}] | [{c.verdict_low:+.3f}, {c.verdict_high:+.3f}] | {mark} |"
+        )
+    return [*lines, "", note, ""]
+
+
 def _comparison_table(rows: Sequence[Comparison], base: str, treat: str) -> list[str]:
     if not rows:
         return ["No paired fault tasks.", ""]
     lines = [
-        f"| scope | metric | tasks | {base} | {treat} | difference | 95% interval | |",
-        "|---|---|---:|---:|---:|---:|---|---|",
+        f"| scope | metric | tasks | {base} | {treat} | difference | task-level 95% interval "
+        "| clustered 95% interval | clusters | |",
+        "|---|---|---:|---:|---:|---:|---|---|---:|---|",
     ]
     for c in rows:
         mark = "descriptive" if c.descriptive_only else ""
         lines.append(
             f"| {c.scope} | {c.metric} | {c.tasks} | {c.baseline:.3f} | {c.treatment:.3f} | {c.difference:+.3f} "
-            f"| [{c.ci_low:+.3f}, {c.ci_high:+.3f}] | {mark} |"
+            f"| [{c.ci_low:+.3f}, {c.ci_high:+.3f}] | [{c.verdict_low:+.3f}, {c.verdict_high:+.3f}] "
+            f"| {c.clusters if c.clusters is not None else '-'} | {mark} |"
         )
-    lines.append("")
+    lines += [
+        "",
+        "The task-level interval resamples tasks as if independent. The clustered interval resamples fault types, "
+        "then tasks within type (repeats averaged per task first), and is the one every verdict reads.",
+        "",
+    ]
     return lines
 
 
@@ -249,7 +417,13 @@ def _medians(
 def _kind_rates(
     outcomes: Sequence[TaskOutcome], infos: Mapping[str, TaskInfo], conditions: Iterable[Condition]
 ) -> list[str]:
-    measures = (("control", "false-fix rate"), ("authoring", "success rate"), ("question", "accuracy"))
+    measures = (
+        ("control", "false-fix rate (model diff; decides)"),
+        ("control", "false-fix rate (diff or reported in the final message; secondary)"),
+        ("authoring", "success rate"),
+        ("question", "accuracy"),
+        ("question", "replies without an ANSWER line (scored wrong)"),
+    )
     lines = ["| kind | measure | condition | tasks | runs | rate | skipped runs |", "|---|---|---|---:|---:|---:|---:|"]
     for kind, measure in measures:
         ids = {i.task_id for i in infos.values() if i.kind == kind}
@@ -257,8 +431,15 @@ def _kind_rates(
             continue
         for condition in conditions:
             runs = [o for o in outcomes if o.task_id in ids and o.condition == condition]
-            done = [o for o in runs if not o.skipped]
-            hits = [o.false_fix if kind == "control" else o.fixed for o in done]
+            done = [o for o in runs if o.scored]
+            if "secondary" in measure:
+                hits = [bool(o.false_fix_reported) for o in done if o.false_fix_reported is not None]
+            elif kind == "control":
+                hits = [o.false_fix for o in done]
+            elif "ANSWER" in measure:
+                hits = [o.answer_reason == NO_ANSWER_LINE for o in done]
+            else:
+                hits = [o.fixed for o in done]
             rate = f"{sum(hits) / len(hits):.3f}" if hits else "-"
             tasks = len({o.task_id for o in done})
             lines.append(
@@ -280,11 +461,16 @@ def _skips(outcomes: Sequence[TaskOutcome]) -> list[str]:
     return [*(f"- {task_id}: {reason}" for task_id, reason in sorted(reasons.items())), ""]
 
 
-def _anchoring(run: EvaluationRun, infos: Mapping[str, TaskInfo], conditions: tuple[Condition, Condition]) -> list[str]:
+def _anchoring(
+    run: EvaluationRun,
+    outcomes: Sequence[TaskOutcome],
+    infos: Mapping[str, TaskInfo],
+    conditions: tuple[Condition, Condition],
+) -> list[str]:
     faults = [i.task_id for i in infos.values() if i.kind == "fault"]
     lines: list[str] = []
     for condition in conditions:
-        outs = [o for o in run.outcomes if o.condition == condition and not o.skipped and o.task_id in faults]
+        outs = [o for o in outcomes if o.condition == condition and o.scored and o.task_id in faults]
         top = [o for o in outs if o.top_candidate_edited is not None and o.top_candidate_correct is not None]
         first = [o for o in outs if o.first_edit_correct is not None]
         wrong_top = sum(1 for o in top if o.top_candidate_edited and not o.top_candidate_correct)
@@ -295,7 +481,7 @@ def _anchoring(run: EvaluationRun, infos: Mapping[str, TaskInfo], conditions: tu
         )
     base, treat = conditions
     comparison = compare(
-        run.outcomes,
+        outcomes,
         scope="overall",
         metric="wrong_top_candidate_rate",
         seed=run.bootstrap_seed,
@@ -303,6 +489,7 @@ def _anchoring(run: EvaluationRun, infos: Mapping[str, TaskInfo], conditions: tu
         resamples=run.bootstrap_resamples,
         baseline_condition=base,
         treatment_condition=treat,
+        clusters=task_clusters(infos),
     )
     lines.append("")
     if comparison is None:
@@ -313,8 +500,8 @@ def _anchoring(run: EvaluationRun, infos: Mapping[str, TaskInfo], conditions: tu
     else:
         lines.append(
             f"Paired over {comparison.tasks} tasks: {treat} wrong top-candidate rate {comparison.treatment:.3f}, "
-            f"{base} wrong first-edit rate {comparison.baseline:.3f}, difference {comparison.difference:+.3f} "
-            f"[{comparison.ci_low:+.3f}, {comparison.ci_high:+.3f}]."
+            f"{base} wrong first-edit rate {comparison.baseline:.3f}, difference {comparison.difference:+.3f}, "
+            f"clustered 95% interval [{comparison.verdict_low:+.3f}, {comparison.verdict_high:+.3f}]."
         )
     lines.append("")
     return lines
@@ -326,7 +513,7 @@ def _intended(outcomes: Sequence[TaskOutcome], registry: Registry, condition: Co
     for tool in NEW_TOOLS:
         ids = sorted(t for t, tools in intended.items() if tool in tools)
         ran = {
-            t: [tool in o.tools_used for o in outcomes if o.task_id == t and o.condition == condition and not o.skipped]
+            t: [tool in o.tools_used for o in outcomes if o.task_id == t and o.condition == condition and o.scored]
             for t in ids
         }
         ran = {t: uses for t, uses in ran.items() if uses}
@@ -341,20 +528,28 @@ def _intended(outcomes: Sequence[TaskOutcome], registry: Registry, condition: Co
     return lines
 
 
-def _verdicts(run: EvaluationRun, infos: Mapping[str, TaskInfo]) -> list[str]:
+def _verdicts(run: EvaluationRun, outcomes: Sequence[TaskOutcome], infos: Mapping[str, TaskInfo]) -> list[str]:
     controls = [i.task_id for i in infos.values() if i.kind == "control"]
     layers = sorted({i.layer for i in infos.values() if i.kind == "fault"})
+    if run.restricted_to_baseline_hard:
+        return [
+            "No verdict: this run is restricted to baseline-hard tasks (`--skip-solved`), so its differences are "
+            "not estimates for the full catalogue. Run the full catalogue to decide SC-009.",
+            "",
+        ]
     if not layers:
         return ["No fault tasks: no verdict.", ""]
     lines: list[str] = []
-    ran = {o.task_id for o in run.outcomes if not o.skipped}
+    if not run.complete:
+        lines += ["The run is incomplete: the verdicts below are provisional.", ""]
+    ran = {o.task_id for o in outcomes if o.scored}
     for layer in layers:
         faults = [i for i in infos.values() if i.kind == "fault" and i.layer == layer]
         if not any(i.task_id in ran for i in faults):
             lines += [f"### SC-009 {layer}", "", "Not decided: every fault task of this layer was skipped.", ""]
             continue
-        verdict = layer_gate(
-            run.outcomes,
+        gate = layer_gate(
+            outcomes,
             layer=layer,
             layer_task_ids=[i.task_id for i in faults],
             held_out_task_ids=[i.task_id for i in faults if i.held_out],
@@ -363,10 +558,13 @@ def _verdicts(run: EvaluationRun, infos: Mapping[str, TaskInfo]) -> list[str]:
             resamples=run.bootstrap_resamples,
             baseline_kind=run.baseline_kind,
             ablation=run.ablation,
-        ).to_dict()
-        lines += [f"### SC-009 {layer}", "", "| clause | result |", "|---|---|"]
+            clusters=task_clusters(infos),
+        )
+        verdict = gate.to_dict()
+        lines += [f"### SC-009 {layer}", "", "| clause | result | figures |", "|---|---|---|"]
         lines += [
-            f"| {text} | {'none' if verdict[key] is None and key == 'effect' else _shown(verdict[key])} |"
+            f"| {text} | {'none' if verdict[key] is None and key == 'effect' else _shown(verdict[key])} "
+            f"| {gate.details.get('fix_rate' if key in ('effect', 'ci_excludes_zero') else key, '')} |"
             for key, text in _CLAUSES
         ]
         lines.append("")

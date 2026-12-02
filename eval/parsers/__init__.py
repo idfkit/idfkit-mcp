@@ -76,6 +76,16 @@ class ParsedTranscript:
         num_turns: Turns the CLI reports, when it does.
         unknown_events: Lines of an event type the parser does not know (skipped, counted).
         malformed_lines: Lines that are not JSON objects (skipped, counted).
+        init_seen: The CLI's start-up event was read (Claude Code: ``system/init``).
+        mcp_servers: ``server name -> status`` from that event (``"connected"``, ``"failed"``, ...).
+        tools: The tool names the session was given, as the CLI names them, from that event.
+        has_result: The CLI's final event was read; without it the session was cut short.
+        result_subtype: How the CLI says the session ended (``"success"``, ``"error_max_turns"``, ...).
+        assistant_turns: Model messages received, without the ones the CLI synthesises to report an API error.
+        api_error: What the CLI reported when the model API failed (authentication, rate limit, overload);
+            ``None`` when it did not.
+        input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens: The session's usage by kind.
+        cost_usd: The cost the CLI reports for the session, when it does.
     """
 
     tool_calls: list[ToolCall]
@@ -85,6 +95,31 @@ class ParsedTranscript:
     num_turns: int | None = None
     unknown_events: int = 0
     malformed_lines: int = 0
+    init_seen: bool = False
+    mcp_servers: dict[str, str] = field(default_factory=dict[str, str])
+    tools: list[str] = field(default_factory=list[str])
+    has_result: bool = False
+    result_subtype: str | None = None
+    assistant_turns: int = 0
+    api_error: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float | None = None
+
+    def mcp_connected(self, server: str) -> bool | None:
+        """Whether ``server`` connected; ``None`` when the CLI did not say (no start-up event)."""
+        if not self.init_seen:
+            return None
+        return self.mcp_servers.get(server) == "connected"
+
+    def mcp_tool_count(self, server: str) -> int | None:
+        """How many of ``server``'s tools the session was given; ``None`` when the CLI did not say."""
+        if not self.init_seen:
+            return None
+        prefix = f"mcp__{server}__"
+        return sum(1 for tool in self.tools if tool.startswith(prefix))
 
     @property
     def tool_names(self) -> list[str]:

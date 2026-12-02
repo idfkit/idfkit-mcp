@@ -9,18 +9,22 @@ the prompt names the first of them.
 ``idfkit.schedules``, has a maximum no more than 0.5 K below the original schedule's maximum and a mean no more than
 1 K below the original mean: restoring the original schedule passes, and so does any comparable heating schedule.
 A result whose simulation failed is never a fix.
+
+**Repair scope.** The schedule the setpoint object's heating field names, with what it is built from: a repair may
+define a new heating schedule.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import (
     check_result_if_given,
     find,
     key_of,
     prompts_template,
+    schedule_objects,
     schedule_stats,
     schedule_type_limits,
     sorted_objects,
@@ -82,6 +86,12 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: Injec
     return stats.maximum >= float(d["original_max"]) - 0.5 and stats.mean >= float(d["original_mean"]) - 1.0
 
 
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    d = injected.details
+    setpoint = find(doc, d["object_type"], d["object_name"])
+    return schedule_objects(doc, text(setpoint, d["field"])) if setpoint is not None else set()
+
+
 FAULT = FaultType(
     id="wrong_heating_setpoint_schedule",
     layer="results",
@@ -93,4 +103,5 @@ FAULT = FaultType(
     needs_energyplus=True,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

@@ -13,7 +13,12 @@ Modules:
 - ``eval.registry``: discovery of fault and task definitions, selection and model applicability.
 - ``eval.lint``: the prompt lint (FR-042b).
 - ``eval.held_out``: the git-based held-out check (FR-040a, research R-33).
-- ``eval.stats``: the paired bootstrap, the SC-008 spread and the SC-009 gate verdict (research R-32).
+- ``eval.stats``: the analysis set (pairs scored in both conditions), the paired bootstrap, task-level and
+  clustered by fault type, the SC-008 spread and the SC-009 gate verdict (research R-32).
+- ``eval.execute``: the run loop: seeded (task, repeat) units, retries of infrastructure errors, resume, the cost
+  limit, parallel units, scoring, and ``rescore``.
+- ``eval.sessions``: what a run keeps of each session under ``sessions/``, and how a session's ending is classified.
+- ``eval.answers``: the answer line of a question task and how it is graded.
 """
 
 from __future__ import annotations

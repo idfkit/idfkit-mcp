@@ -8,19 +8,23 @@ layer always remains.
 **Verify.** Every exterior wall that used the construction has, now, a construction whose R-value
 (``idfkit.thermal.calculate_r_value``, films included) is at least 90% of the original: restoring the layers passes,
 and so does assigning those walls another insulated construction. A result whose simulation failed is never a fix.
+
+**Repair scope.** The constructions those walls name now, with their layer materials: a repair may add an
+insulated construction, or an insulation material.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import (
     check_result_if_given,
     find,
     key_of,
     numeric,
     prompts_template,
+    referenced_objects,
     same,
     sorted_objects,
     text,
@@ -100,6 +104,12 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: Injec
     return True
 
 
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    surfaces = [find(doc, SURFACE, name) for name in injected.details["surfaces"].split("\n")]
+    constructions = [find(doc, "Construction", text(s, "construction_name")) for s in surfaces if s is not None]
+    return referenced_objects(doc, constructions, ("material",))
+
+
 FAULT = FaultType(
     id="uninsulated_exterior_wall",
     layer="results",
@@ -111,4 +121,5 @@ FAULT = FaultType(
     needs_energyplus=True,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

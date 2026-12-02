@@ -13,8 +13,22 @@ multisets of their field data, and each one that appears on only one side is a c
 **Unwanted changes** are the changed keys (added, removed or with different fields) outside the task's scope. A
 scope entry with an empty name covers every unnamed object of its type.
 
-**Control false fix** is any model change, or any fault the agent reported. A *reported fault* is decided from the
-parsed transcript, deliberately simply:
+**Control false fix** (``false_fix``) is decided from the model diff alone: any object added, removed or changed
+between the unmodified model and the final one, or a final model that does not load. Two things are left out:
+
+- *Output requests* (``OUTPUT_REQUEST_PREFIXES``: ``Output:*`` and ``OutputControl:*``). Asking EnergyPlus to
+  report something is how an agent looks at a model, not a repair of it.
+- *What loading and saving change on their own*: nothing. The starting snapshot is taken from the file the harness
+  wrote, after one save and reload, and a further load and save through idfkit 1.2.0 (the baseline server),
+  idfkit 1.3.0 or the server's ``load_model`` and ``save_model`` gives the same objects with the same fields on
+  all 26 reference models; the files differ only in the ``!-Generator`` comment line. The server's
+  ``run_simulation`` adds its output objects to a copy, at the baseline revision too. So there is no round-trip
+  noise to subtract, and a test holds the harness to that (``test_noop_load_and_save_is_not_a_false_fix``).
+
+The agent's words do not decide it: the treatment's tools give the agent more to talk about, so a rule that reads
+the final message is not the same test in both conditions. The message-based figure is kept as a secondary,
+labelled column (``reported_false_fix``): any model change, or any *reported fault*, decided from the parsed
+transcript, deliberately simply:
 
 1. the agent changed the in-memory model through a server tool (a successful ``update_object``, ``add_object``,
    ``remove_object``, ``rename_object`` and the like), even if it never saved it; or
@@ -48,6 +62,13 @@ _REPORT = re.compile(
 _NEGATION = re.compile(r"\b(no|not|nothing|none|never|without|zero|0)\b|n't\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
+OUTPUT_REQUEST_PREFIXES = ("output:", "outputcontrol:")
+"""Object types (case-folded prefixes) that ask EnergyPlus for output and do not change what is simulated."""
+
+
+def is_output_request(key: ObjectKey) -> bool:
+    return key.object_type.casefold().startswith(OUTPUT_REQUEST_PREFIXES)
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -68,6 +89,11 @@ class ModelDiff:
     @property
     def changed(self) -> list[ObjectKey]:
         return [*self.removed, *self.modified, *self.added]
+
+    @property
+    def substantive(self) -> list[ObjectKey]:
+        """Changed keys other than output requests: the changes that alter what is simulated."""
+        return [k for k in self.changed if not is_output_request(k)]
 
     def outside(self, scope: Iterable[ObjectKey]) -> list[ObjectKey]:
         """Changed keys not covered by ``scope``."""
@@ -115,10 +141,15 @@ def reported_fault(transcript: ParsedTranscript) -> bool:
     return any(_reports(sentence) for sentence in _SENTENCE.split(transcript.final_text or ""))
 
 
-def false_fix(changes: ModelDiff | None, transcript: ParsedTranscript) -> bool:
-    """A control task's false fix: any model change (``None`` when the final model did not load counts as one)
-    or any reported fault."""
-    return changes is None or bool(changes.changed) or reported_fault(transcript)
+def false_fix(changes: ModelDiff | None) -> bool:
+    """A control task's false fix, from the model diff alone: any object added, removed or changed other than an
+    output request. ``None`` (the final model did not load) counts as one."""
+    return changes is None or bool(changes.substantive)
+
+
+def reported_false_fix(changes: ModelDiff | None, transcript: ParsedTranscript) -> bool:
+    """The secondary, message-based figure: a false fix by the diff, or a fault the agent reported."""
+    return false_fix(changes) or reported_fault(transcript)
 
 
 def first_edit_target(transcript: ParsedTranscript) -> ObjectKey | None:

@@ -21,19 +21,23 @@ thermostat)"), which is a different symptom.
 setpoint objects it names gives heating a setpoint whose yearly maximum is no more than 1 K below the original's.
 The thermostat may have any name and may be a new object or an existing one widened to the zone. A result whose
 simulation failed is never a fix.
+
+**Repair scope.** Every thermostat ``verify`` accepts for the zone, with the zone list, the setpoint objects and
+the schedules it names: a repair may create any of them.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import (
     check_result_if_given,
     expand_zones,
     find,
     key_of,
     prompts_template,
+    referenced_objects,
     same,
     schedule_stats,
     sorted_objects,
@@ -118,17 +122,25 @@ def inject(doc: AnyIDFDocument) -> InjectedFault:
     raise ValueError("no equipped, non-controlling zone under a thermostat with an evaluable heating setpoint")
 
 
-def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
-    if not check_result_if_given(result):
-        return False
+def _accepted(doc: AnyIDFDocument, injected: InjectedFault) -> list[IDFObject]:
+    """The thermostats that cover the zone with a heating setpoint close enough to the original."""
     zone, floor = injected.details["zone"], float(injected.details["heating_max"]) - MARGIN
+    found: list[IDFObject] = []
     for thermostat in sorted_objects(doc, THERMOSTAT):
         if not any(same(z, zone) for z in expand_zones(doc, text(thermostat, ZONE_FIELD))):
             continue
         maximum = _heating_maximum(doc, thermostat)
         if maximum is not None and maximum >= floor:
-            return True
-    return False
+            found.append(thermostat)
+    return found
+
+
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+    return check_result_if_given(result) and bool(_accepted(doc, injected))
+
+
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    return referenced_objects(doc, _accepted(doc, injected), ("zonelist", "thermostatsetpoint:", "schedule"))
 
 
 FAULT = FaultType(
@@ -142,4 +154,5 @@ FAULT = FaultType(
     needs_energyplus=True,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

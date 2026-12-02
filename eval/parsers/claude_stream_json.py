@@ -2,15 +2,27 @@
 
 The events read:
 
+- ``system`` with ``subtype: "init"``: the session's start-up facts. ``mcp_servers`` is a list of
+  ``{"name", "status"}`` (``"connected"`` when the server started) and ``tools`` the tool names the session was
+  given, MCP tools as ``mcp__<server>__<tool>``. A server that failed to start, or exposed no tool, shows here
+  before any turn is spent. Other ``system`` events (status, summaries) are skipped and counted.
 - ``assistant``: ``message.content`` blocks. ``tool_use`` blocks are the tool calls, in order; ``text`` blocks are
   the agent's prose. ``message.usage`` is the usage of that API message. Claude Code repeats one message across
   several events (one per content block), so usage is taken once per ``message.id``, the last seen.
 - ``user``: ``tool_result`` blocks, matched to their call by ``tool_use_id``; their text and ``is_error``.
-- ``result``: the session's final event: ``result`` (the final text), ``is_error``, ``num_turns`` and ``usage``,
+- ``result``: the session's final event: ``result`` (the final text), ``subtype`` (``success``,
+  ``error_max_turns``, ``error_during_execution``), ``is_error``, ``num_turns``, ``total_cost_usd`` and ``usage``,
   which Claude Code totals over the session.
 
-Every other event type (``system``, ``stream_event``, ``rate_limit_event``, ...) is skipped and counted, and lines
-that are not JSON objects are skipped and counted, so a CLI that adds event types does not break a run.
+Every other event type (``stream_event``, ``rate_limit_event``, ``active_goal``, ...) is skipped and counted, and
+lines that are not JSON objects are skipped and counted, so a CLI that adds event types does not break a run.
+Checked against a transcript of CLI 2.1.334.
+
+**API errors.** When the model API fails (authentication, rate limit, overload) Claude Code does not exit with
+an error of its own: it writes a synthetic assistant message (``message.model`` is ``"<synthetic>"``, the event
+carries ``error``) and a ``result`` event with ``is_error: true`` whose text is the error ("API Error: 529 ...",
+"Invalid API key"), and newer versions set ``api_error_status``. ``api_error`` is set from any of the three, so
+the harness can tell an outage from an agent that failed. Synthetic messages are not counted as turns.
 
 **Tokens.** ``response_tokens`` is the tokens the session consumed: input tokens, cache-creation input tokens and
 output tokens, from the ``result`` event's usage, or summed over the assistant messages when the session ended
@@ -25,6 +37,7 @@ tool name; any other name is a built-in tool of the agent.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import cast
@@ -33,6 +46,12 @@ from eval.parsers import ParsedTranscript, ToolCall
 
 MCP_PREFIX = "mcp__"
 _TOKEN_KEYS = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
+SYNTHETIC_MODEL = "<synthetic>"
+_API_ERROR_TEXT = re.compile(
+    r"API Error|overloaded|rate.?limit|usage limit|authentication|unauthorized|invalid api key|/login|"
+    r"credit balance|quota|service unavailable|internal server error|connection error|timed? ?out",
+    re.IGNORECASE,
+)
 
 
 def split_tool_name(raw: str) -> tuple[str | None, str]:
@@ -65,6 +84,14 @@ class _State:
     num_turns: int | None = None
     unknown: int = 0
     malformed: int = 0
+    init_seen: bool = False
+    mcp_servers: dict[str, str] = field(default_factory=dict[str, str])
+    tools: list[str] = field(default_factory=list[str])
+    has_result: bool = False
+    result_subtype: str | None = None
+    turn_ids: set[str] = field(default_factory=set[str])
+    api_error: str | None = None
+    cost_usd: float | None = None
 
 
 def parse(text: str) -> ParsedTranscript:
@@ -82,10 +109,8 @@ def parse(text: str) -> ParsedTranscript:
             state.malformed += 1
             continue
         _event(state, cast(dict[str, object], event))
-    if state.result_usage is not None:
-        tokens = _tokens(state.result_usage)
-    else:
-        tokens = sum(_tokens(usage) for usage in state.usage_by_message.values())
+    usages = [state.result_usage] if state.result_usage is not None else list(state.usage_by_message.values())
+    tokens = sum(_tokens(usage) for usage in usages)
     calls = [
         ToolCall(
             id=c.id,
@@ -105,36 +130,90 @@ def parse(text: str) -> ParsedTranscript:
         num_turns=state.num_turns,
         unknown_events=state.unknown,
         malformed_lines=state.malformed,
+        init_seen=state.init_seen,
+        mcp_servers=state.mcp_servers,
+        tools=state.tools,
+        has_result=state.has_result,
+        result_subtype=state.result_subtype,
+        assistant_turns=len(state.turn_ids),
+        api_error=state.api_error,
+        input_tokens=sum(_count(usage, "input_tokens") for usage in usages),
+        output_tokens=sum(_count(usage, "output_tokens") for usage in usages),
+        cache_creation_tokens=sum(_count(usage, "cache_creation_input_tokens") for usage in usages),
+        cache_read_tokens=sum(_count(usage, "cache_read_input_tokens") for usage in usages),
+        cost_usd=state.cost_usd,
     )
 
 
 def _event(state: _State, event: dict[str, object]) -> None:
     kind = event.get("type")
     if kind == "assistant":
+        error = event.get("error")
+        if isinstance(error, str) and error and state.api_error is None:
+            state.api_error = error
         _assistant(state, _mapping(event.get("message")))
     elif kind == "user":
         _user(state, _mapping(event.get("message")))
     elif kind == "result":
-        result = event.get("result")
-        if isinstance(result, str):
-            state.result_text = result
-        state.is_error = event.get("is_error") is True
-        turns = event.get("num_turns")
-        if isinstance(turns, int) and not isinstance(turns, bool):
-            state.num_turns = turns
-        usage = event.get("usage")
-        if isinstance(usage, dict):
-            state.result_usage = cast(dict[str, object], usage)
+        _result(state, event)
+    elif kind == "system" and event.get("subtype") == "init":
+        _init(state, event)
     else:
         state.unknown += 1
 
 
+def _init(state: _State, event: dict[str, object]) -> None:
+    state.init_seen = True
+    for server in _blocks(event.get("mcp_servers")):
+        name, status = server.get("name"), server.get("status")
+        if isinstance(name, str):
+            state.mcp_servers[name] = status if isinstance(status, str) else ""
+    tools = event.get("tools")
+    if isinstance(tools, list):
+        state.tools = [tool for tool in cast(list[object], tools) if isinstance(tool, str)]
+
+
+def _result(state: _State, event: dict[str, object]) -> None:
+    state.has_result = True
+    result = event.get("result")
+    if isinstance(result, str):
+        state.result_text = result
+    state.is_error = event.get("is_error") is True
+    subtype = event.get("subtype")
+    state.result_subtype = subtype if isinstance(subtype, str) else None
+    turns = event.get("num_turns")
+    if isinstance(turns, int) and not isinstance(turns, bool):
+        state.num_turns = turns
+    usage = event.get("usage")
+    if isinstance(usage, dict):
+        state.result_usage = cast(dict[str, object], usage)
+    cost = event.get("total_cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        state.cost_usd = float(cost)
+    api_status = event.get("api_error_status")
+    if api_status is not None and api_status != "":
+        state.api_error = f"api_error_status {api_status}"
+    elif (
+        state.is_error
+        and state.api_error is None
+        and state.result_subtype in (None, "success")
+        and isinstance(result, str)
+        and _API_ERROR_TEXT.search(result)
+    ):
+        # An API failure ends the session "successfully" as far as the CLI's own loop goes: is_error with the
+        # error as the text. A turn-limit or execution error has its own subtype and is not read here.
+        state.api_error = result.strip().splitlines()[0][:200]
+
+
 def _assistant(state: _State, message: Mapping[str, object]) -> None:
     usage = message.get("usage")
-    if isinstance(usage, dict):
-        message_id = message.get("id")
+    message_id = message.get("id")
+    synthetic = message.get("model") == SYNTHETIC_MODEL
+    if isinstance(usage, dict) and not synthetic:
         key = message_id if isinstance(message_id, str) else f"_anonymous{len(state.usage_by_message)}"
         state.usage_by_message[key] = cast(dict[str, object], usage)
+    if not synthetic:
+        state.turn_ids.add(message_id if isinstance(message_id, str) else f"_turn{len(state.turn_ids)}")
     texts: list[str] = []
     for block in _blocks(message.get("content")):
         block_type = block.get("type")
@@ -187,9 +266,9 @@ def _mapping(value: object) -> Mapping[str, object]:
 
 
 def _tokens(usage: Mapping[str, object]) -> int:
-    total = 0
-    for key in _TOKEN_KEYS:
-        value = usage.get(key)
-        if isinstance(value, int) and not isinstance(value, bool):
-            total += value
-    return total
+    return sum(_count(usage, key) for key in _TOKEN_KEYS)
+
+
+def _count(usage: Mapping[str, object], key: str) -> int:
+    value = usage.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0

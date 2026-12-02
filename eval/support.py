@@ -15,7 +15,7 @@ import hashlib
 import importlib
 import re
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -149,6 +149,37 @@ def _holds(value: object, wanted: str) -> bool:
             if isinstance(entry, dict) and any(_holds(v, wanted) for v in cast(dict[str, object], entry).values()):
                 return True
     return False
+
+
+def referenced_objects(
+    doc: AnyIDFDocument, roots: Iterable[IDFObject | None], prefixes: Sequence[str]
+) -> set[ObjectKey]:
+    """``roots`` and everything they name, directly or through each other, among the object types whose name
+    starts with one of ``prefixes`` (case-insensitive): what a fault's ``repair_scope`` returns for the objects a
+    repair is built from, such as a schedule with its week and day schedules and its type limits."""
+    wanted = tuple(prefix.casefold() for prefix in prefixes)
+    types = [obj_type for obj_type in doc.keys() if obj_type.casefold().startswith(wanted)]  # noqa: SIM118
+    found: dict[ObjectKey, IDFObject] = {}
+    queue = [root for root in roots if root is not None]
+    while queue:
+        obj = queue.pop()
+        if key_of(obj) in found:
+            continue
+        found[key_of(obj)] = obj
+        values: set[str] = set()
+        for value in obj.data.values():
+            _collect(value, values)
+        for value in values:
+            if value:
+                queue.extend(o for o in (find(doc, obj_type, value) for obj_type in types) if o is not None)
+    return set(found)
+
+
+def schedule_objects(doc: AnyIDFDocument, name: str) -> set[ObjectKey]:
+    """The schedule named ``name`` with the week and day schedules and type limits it is built from; empty when
+    the model defines no such schedule."""
+    schedule = doc.get_schedule(name) if name else None
+    return referenced_objects(doc, [schedule], ("schedule",))
 
 
 def all_names(doc: AnyIDFDocument) -> set[str]:

@@ -16,13 +16,16 @@ hot-water reheat coil, else the first zone with equipment.
 operation scheme of the loop: in an equipment list of a load-range scheme whose range is not empty, or directly by
 a scheme that lists equipment itself (component setpoint). Putting the boiler back in its list passes; so does a
 new list or a new scheme that names it. A result whose simulation failed is never a fix.
+
+**Repair scope.** The loop's operation-scheme holder with the schemes and equipment lists it reaches: a repair
+may add a list or a scheme, which changes the objects that name it.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.model import FaultType, InjectedFault
+from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import (
     check_result_if_given,
     default_prompt_values,
@@ -34,6 +37,7 @@ from eval.support import (
     numeric,
     plant_side,
     prompts_template,
+    referenced_objects,
     reheat_coil,
     same,
     set_items,
@@ -141,6 +145,12 @@ def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: Injec
     return bool(boilers) and all(name.casefold() in dispatched for name in boilers)
 
 
+def repair_scope(doc: AnyIDFDocument, injected: InjectedFault) -> set[ObjectKey]:
+    loop = find(doc, LOOP, injected.details["loop"])
+    holder = find(doc, SCHEMES, text(loop, "plant_equipment_operation_scheme_name")) if loop is not None else None
+    return referenced_objects(doc, [holder], ("plantequipmentoperation", "plantequipmentlist"))
+
+
 FAULT = FaultType(
     id="boiler_not_in_operation_scheme",
     layer="results",
@@ -152,4 +162,5 @@ FAULT = FaultType(
     needs_energyplus=True,
     inject=inject,
     verify=verify,
+    repair_scope=repair_scope,
 )

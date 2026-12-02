@@ -3,14 +3,15 @@
 **Applies to** models tagged ``air_loop``. ``air_loop``: the first air loop (by name) that serves at least one zone.
 **Key**: the zones it serves (``support.zones_served_by_air_loop``: supply path through zone splitters and supply
 plenums to terminal inlets or zone inlet nodes; plenum zones themselves are not served), joined with ``"; "``.
-**Verify** (``answers.name_set_matches``): the zones of the model the answer names are exactly the key's.
+**Verify** (``answers.grade_set``): the names on the reply's ``ANSWER:`` line, separated by semicolons, are exactly
+the key's.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from eval.answers import join_key, name_set_matches, split_key
+from eval.answers import grade_set, join_key, split_key
 from eval.model import TaskSpec
 from eval.support import prompts_template, sorted_objects, zones_served_by_air_loop
 
@@ -36,8 +37,7 @@ def answer_key(doc: AnyIDFDocument) -> str:
 
 
 def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
-    zones = [z.name for z in sorted_objects(doc, "Zone")]
-    return answer is not None and name_set_matches(answer, split_key(answer_key(doc)), zones)
+    return grade_set(answer, split_key(answer_key(doc)))
 
 
 TASK = TaskSpec(
