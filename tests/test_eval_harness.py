@@ -613,6 +613,54 @@ def test_held_out_invalid_when_added_after_checks(repos: tuple[Path, Path]) -> N
 
 
 @needs_git
+def test_held_out_blind_author_route_is_valid_after_the_checks_and_reported_apart(repos: tuple[Path, Path]) -> None:
+    harness, idfkit = repos
+    _commit_file(idfkit, CHECKS_PATH, "x", "2026-02-15T12:00:00+00:00")
+    provenance = '"""A fault.\n\nHeld out: written on 2026-12-02 by an author who had not read the checks.\n"""\n'
+    _commit_file(harness, "eval/faults/held_out/blind.py", provenance, "2026-12-02T00:00:00+00:00")
+    _commit_file(harness, "eval/faults/held_out/undeclared.py", "x", "2026-12-02T00:00:00+00:00")
+    _commit_file(harness, "eval/faults/held_out/late.py", provenance, "2026-12-02T00:00:00+00:00")
+    files = {name: harness / f"eval/faults/held_out/{name}.py" for name in ("blind", "undeclared", "late")}
+    report = check_held_out(files, idfkit_repo=idfkit, author_blind={"blind", "undeclared"})
+    by_id = {s.fault_id: s for s in report.statuses}
+    # declared and carrying the provenance line: valid whatever its date, and listed apart
+    assert by_id["blind"].valid and by_id["blind"].author_blind
+    assert by_id["blind"].reason == "held out by a blind author, not by date"
+    assert report.author_blind == ["blind"]
+    # declared without the provenance line: invalid
+    assert not by_id["undeclared"].valid and "provenance" in by_id["undeclared"].reason
+    # the provenance line without the declaration changes nothing: the date decides
+    assert not by_id["late"].valid and not by_id["late"].author_blind
+    assert report.invalid == ["undeclared", "late"]
+    # without the declaration the first fault is judged by its date, as before
+    assert check_held_out(files, idfkit_repo=idfkit).invalid == ["blind", "undeclared", "late"]
+
+
+def test_blind_author_independence_is_for_held_out_faults_only() -> None:
+    def make(*, held_out: bool, independence: str) -> FaultType:
+        return FaultType(
+            id="x",
+            layer="results",
+            description="",
+            held_out=held_out,
+            applies_to=[],
+            intended_tools=[],
+            prompt_template=SYMPTOM,
+            needs_energyplus=False,
+            inject=lambda doc: InjectedFault(scope=[]),
+            verify=lambda doc, result, injected: True,
+            independence=independence,  # pyright: ignore[reportArgumentType]
+        )
+
+    assert make(held_out=True, independence="author_blind").independence == "author_blind"
+    assert make(held_out=False, independence="committed_before_checks").independence == "committed_before_checks"
+    with pytest.raises(ValueError, match="author_blind"):
+        make(held_out=False, independence="author_blind")
+    with pytest.raises(ValueError, match="independence"):
+        make(held_out=True, independence="trust_me")
+
+
+@needs_git
 def test_held_out_reads_checks_at_the_pinned_ref(repos: tuple[Path, Path]) -> None:
     harness, idfkit = repos
     _git(idfkit, "tag", "v1.0.0")

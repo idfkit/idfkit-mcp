@@ -53,6 +53,11 @@ if TYPE_CHECKING:
 Layer = Literal["topology", "results"]
 TaskKind = Literal["fault", "control", "authoring", "question"]
 SpecKind = Literal["control", "authoring", "question"]
+Independence = Literal["committed_before_checks", "author_blind"]
+"""How a held-out fault is known to be independent of the connection checks (``eval.held_out``).
+``committed_before_checks``: its file was committed before the checks were. ``author_blind``: it was written later,
+by an author who had not read the checks, the server tools built on them or the designed faults; the module's
+docstring says so and nothing in git can confirm it, so the report lists these faults apart."""
 Condition = Literal["baseline", "treatment", "ablation"]
 VerifiedBy = Literal["check", "simulation", "answer_key", "skipped"]
 Status = Literal["completed", "max_turns", "timeout", "infra_error"]
@@ -139,6 +144,8 @@ class FaultType:
     the objects of the final model that a repair ``verify`` accepts may have created or changed beyond that scope;
     the harness adds them to the scope of a session whose model ``verify`` accepted. ``defined_in_commit`` is filled by the registry
     from git (R-33); a fault module leaves it empty. ``held_out`` must match the directory the module is in.
+    ``independence`` says which route of the held-out check a held-out fault takes (see ``Independence``); a designed
+    fault keeps the default.
     """
 
     id: str
@@ -154,9 +161,13 @@ class FaultType:
     defined_in_commit: str = ""
     scope: list[ObjectKey] = field(default_factory=list[ObjectKey])
     repair_scope: RepairScope | None = None
+    independence: Independence = "committed_before_checks"
 
     def __post_init__(self) -> None:
         _check_literal(self.layer, Layer, "FaultType.layer")
+        _check_literal(self.independence, Independence, "FaultType.independence")
+        if self.independence == "author_blind" and not self.held_out:
+            raise ValueError(f"fault {self.id!r}: independence 'author_blind' is for held-out faults only")
         if self.held_out and self.intended_tools:
             raise ValueError(f"held-out fault {self.id!r} must have no intended_tools")
 

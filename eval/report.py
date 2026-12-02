@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import cast
 
 from eval.answers import NO_ANSWER_LINE
+from eval.held_out import BLIND_AUTHOR_LABEL
 from eval.model import Comparison, Condition, EvaluationRun, Metric, Status, TaskOutcome, split_task_id
 from eval.parsers import NEW_TOOLS
 from eval.registry import Registry, task_infos
@@ -134,6 +135,9 @@ def render_summary(
     lines += _section("Held-out fault types")
     held = [c for c in comparisons if (c.scope in held_types or c.scope == "held_out") and c.metric in _TABLE_METRICS]
     lines += _comparison_table(held, base, treat) if held else ["No valid held-out fault task was paired.", ""]
+    blind = sorted(registry.author_blind_ids() & held_types)
+    if blind:
+        lines += [f"{BLIND_AUTHOR_LABEL.capitalize()}: {', '.join(blind)}.", ""]
     lines += _section("Controls, authoring and questions")
     lines += _kind_rates(outcomes, infos, (base, treat))
     lines += _section("Skipped tasks")

@@ -53,7 +53,7 @@ from eval.config import (
     load_runner,
 )
 from eval.execute import RunConfig, execute_pilot, execute_run, load_solved, rescore_run
-from eval.held_out import GitError, HeldOutReport, check_held_out
+from eval.held_out import BLIND_AUTHOR_LABEL, GitError, HeldOutReport, check_held_out
 from eval.lint import PromptLintError, check_prompt
 from eval.model import MIN_REPEATS, BaselineKind, EvaluationRun, load_run
 from eval.provenance import require_clean
@@ -294,7 +294,9 @@ def held_out_check(registry: Registry, *, idfkit_repo: Path | None, idfkit_ref: 
         return None
     if idfkit_repo is None:
         raise ConfigError("held-out faults exist: pass --idfkit-repo (and --idfkit-ref) for the held-out check")
-    return check_held_out(files, idfkit_repo=idfkit_repo, idfkit_ref=idfkit_ref)
+    return check_held_out(
+        files, idfkit_repo=idfkit_repo, idfkit_ref=idfkit_ref, author_blind=registry.author_blind_ids()
+    )
 
 
 def lint_definitions(config: RunConfig) -> None:
@@ -355,13 +357,18 @@ def cmd_list_faults(args: argparse.Namespace) -> int:
         else None
     )
     invalid = set(report.invalid) if report is not None else set[str]()
+    blind = registry.author_blind_ids()
     print(f"{'id':<36} {'layer':<9} {'kind':<10} {'held_out':<9} needs_energyplus")
     for entry in registry.faults:
         fault = entry.fault
-        held = "invalid" if fault.id in invalid else ("yes" if fault.held_out else "no")
+        held = "no"
+        if fault.held_out:
+            held = "invalid" if fault.id in invalid else ("blind" if fault.id in blind else "yes")
         print(f"{fault.id:<36} {fault.layer:<9} {'fault':<10} {held:<9} {_yes(fault.needs_energyplus)}")
     for spec in registry.tasks:
         print(f"{spec.id:<36} {spec.layer:<9} {spec.kind:<10} {'-':<9} {_yes(spec.needs_energyplus)}")
+    if blind:
+        _err(f"{BLIND_AUTHOR_LABEL} (held_out = blind): {', '.join(sorted(blind))}")
     if not registry.faults and not registry.tasks:
         _err("no faults or tasks defined yet")
     if report is not None:
