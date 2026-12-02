@@ -176,7 +176,23 @@ class Selection:
     tasks: list[TaskSpec]
 
 
-def select(registry: Registry, selector: str) -> Selection:
+def select(registry: Registry, selector: str, exclude: str = "") -> Selection:
+    """Apply ``--faults``, then leave out the ids of ``--exclude`` (unknown ids are an error)."""
+    chosen = _select(registry, selector)
+    dropped = list(dict.fromkeys(part.strip() for part in exclude.split(",") if part.strip()))
+    if not dropped:
+        return chosen
+    known = {e.fault.id for e in registry.faults} | {t.id for t in registry.tasks}
+    unknown = [d for d in dropped if d not in known]
+    if unknown:
+        raise ConfigError(f"--exclude: unknown fault or task ids {unknown}")
+    return Selection(
+        faults=[e for e in chosen.faults if e.fault.id not in dropped],
+        tasks=[t for t in chosen.tasks if t.id not in dropped],
+    )
+
+
+def _select(registry: Registry, selector: str) -> Selection:
     """Apply ``--faults``.
 
     - ``"all"``: every fault and every task.

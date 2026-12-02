@@ -965,3 +965,16 @@ def test_withheld_tools_restrict_both_conditions_and_are_not_an_ablation() -> No
     assert argv[-2:] == ["--disallowedTools", "mcp__idfkit__run_simulation"]
     assert load_runner(runners / "claude_code.toml").withheld_tools == []
     assert load_runner(runners / "claude_code_haiku.toml").model == "claude-haiku-5-5"
+
+
+def test_exclude_drops_ids_after_selection_and_rejects_unknown_ones() -> None:
+    from eval.config import ConfigError
+    from eval.registry import select
+
+    registry = discover()
+    everything = select(registry, "all")
+    fewer = select(registry, "all", "control_simulation_fails, outlet_node_typo")
+    assert {t.id for t in everything.tasks} - {t.id for t in fewer.tasks} == {"control_simulation_fails"}
+    assert {e.fault.id for e in everything.faults} - {e.fault.id for e in fewer.faults} == {"outlet_node_typo"}
+    with pytest.raises(ConfigError, match="unknown"):
+        select(registry, "all", "no_such_task")

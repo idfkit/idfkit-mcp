@@ -125,6 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
 def _add_plan_args(run: argparse.ArgumentParser) -> None:
     run.add_argument("--models", type=Path, default=EVAL_DIR / "reference_models.toml")
     run.add_argument("--faults", default="all", help='"all", a layer ("topology", "results") or comma-separated ids')
+    run.add_argument(
+        "--exclude",
+        default="",
+        help="comma-separated fault or task ids to leave out after --faults is applied, for example the controls "
+        "whose prompt asserts a simulation outcome in a run where neither condition can simulate",
+    )
     baseline = run.add_mutually_exclusive_group()
     baseline.add_argument("--baseline-config", type=Path, default=EVAL_DIR / "baseline.toml")
     baseline.add_argument("--baseline", help='baseline server command; the run is recorded as baseline_kind="other"')
@@ -240,11 +246,11 @@ def prepare_run(args: argparse.Namespace, *, pilot: bool = False) -> RunConfig:
     else:
         baseline_kind = "other"
     registry = discover()
-    selection = select(registry, args.faults)
+    selection = select(registry, args.faults, getattr(args, "exclude", ""))
     report = held_out_check(registry, idfkit_repo=args.idfkit_repo, idfkit_ref=args.idfkit_ref)
     if report is not None:
         registry = registry.with_held_out_report(report)
-        selection = select(registry, args.faults)
+        selection = select(registry, args.faults, getattr(args, "exclude", ""))
         for status in report.statuses:
             if not status.valid:
                 _err(f"held_out_invalid: {status.fault_id}: {status.reason}; counted with the designed faults")
