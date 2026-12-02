@@ -92,7 +92,7 @@ tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "p
 id = "ashrae901-SchoolSecondary"
 file = "ASHRAE901_SchoolSecondary_STD2019_Denver.idf"
 version = "26.2"
-tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "packaged_unit", "air_loop", "plant_loop", "dx_cooling", "hw_no_reheat"]
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "packaged_unit", "air_loop", "plant_loop", "dx_cooling", "hw_no_reheat", "large", "large_hot_water", "large_chilled_water", "large_shw_reheat"]
 
 [[models]]
 id = "ashrae901-ApartmentMidRise"
@@ -180,3 +180,92 @@ id = "CVRhMinHum"
 file = "CVRhMinHum.idf"
 version = "26.2"
 tags = ["chilled_water", "water_coil", "air_loop", "plant_loop", "cv_fan"]
+
+# Large models for the silent faults (eval/silent.py). They come last, so the first eight models of every earlier
+# tag that already had eight are unchanged; the tags that had fewer (packaged_unit, hw_no_reheat, cv_fan) gain
+# models from here.
+#
+#   large                more than 1,500 objects (idfkit's count of the file's objects)
+#
+# The silent faults must run on large models first, so each has a tag of its own that only large models carry.
+# A large_* tag says two things: the model holds what the fault needs, and the fault passed its acceptance test on
+# the model (tests/test_eval_faults_silent.py: EnergyPlus completes with no new severe error and no message naming
+# what was changed, and the symptom of the prompt is true). The second part is measured, not derived from object
+# types: on a model limited to 15 warm-up days a fault that lets a zone float turns into severe warm-up errors,
+# and on a hospital one zone's reheat is lost beside the service water heating.
+#
+#   large_hot_water       boiler_low_efficiency
+#   large_chilled_water   chiller_low_cop
+#   large_water_coil      coil_controllers_cross_sensed
+#   large_vav_reheat      terminals_cross_connected
+#   large_plant_setpoint  plant_setpoint_managers_exchanged
+#   large_shw_reheat      reheat_coil_on_water_heater_loop
+#
+# Objects, and wall time of an unmodified design-day run (EnergyPlus 26.2.0, one core; all complete, with no
+# severe error except where noted):
+#   ASHRAE901_OfficeLarge_STD2019_Denver      1,438 objects   5.5 s   (listed above; not large)
+#   ASHRAE901_SchoolSecondary_STD2019_Denver  2,427 objects   5.5 s   (listed above)
+#   ASHRAE901_Hospital_STD2019_Denver         2,558 objects   4.8 s
+#   ASHRAE901_OfficeMedium_STD2019_Denver       926 objects   1.3 s
+#   ASHRAE901_HotelLarge_STD2019_Denver       1,233 objects   2.1 s   (11 severe errors, unmodified)
+#   ASHRAE901_SchoolPrimary_STD2019_Denver    1,493 objects   2.7 s
+#   RefBldgLargeOfficeNew2004_Chicago           841 objects   3.3 s
+#   HospitalLowEnergy                         6,876 objects  28.6 s
+#   RefBldgHospitalNew2004_Chicago            1,914 objects   3.1 s
+#   RefBldgSecondarySchoolNew2004_Chicago     1,824 objects   7.0 s
+#   HospitalBaseline                          5,573 objects  16.7 s
+# The last three were added because they are large and allow 25 warm-up days, which keeps the silent faults silent.
+
+[[models]]
+id = "ashrae901-Hospital"
+file = "ASHRAE901_Hospital_STD2019_Denver.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "hw_no_reheat", "cv_fan", "large", "large_hot_water", "large_chilled_water", "large_water_coil", "large_vav_reheat", "large_plant_setpoint"]
+
+[[models]]
+id = "ashrae901-OfficeMedium"
+file = "ASHRAE901_OfficeMedium_STD2019_Denver.idf"
+version = "26.2"
+tags = ["vav_reheat", "air_loop", "plant_loop", "dx_cooling"]
+
+[[models]]
+id = "ashrae901-HotelLarge"
+file = "ASHRAE901_HotelLarge_STD2019_Denver.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "hw_no_reheat", "cv_fan"]
+
+[[models]]
+id = "ashrae901-SchoolPrimary"
+file = "ASHRAE901_SchoolPrimary_STD2019_Denver.idf"
+version = "26.2"
+tags = ["vav_reheat", "hot_water", "water_coil", "packaged_unit", "air_loop", "plant_loop", "dx_cooling", "hw_no_reheat"]
+
+[[models]]
+id = "RefBldgLargeOfficeNew2004"
+file = "RefBldgLargeOfficeNew2004_Chicago.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop"]
+
+[[models]]
+id = "HospitalLowEnergy"
+file = "HospitalLowEnergy.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "hw_no_reheat", "large", "large_vav_reheat", "large_shw_reheat"]
+
+[[models]]
+id = "RefBldgHospitalNew2004"
+file = "RefBldgHospitalNew2004_Chicago.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "large", "large_hot_water", "large_chilled_water", "large_water_coil", "large_vav_reheat", "large_plant_setpoint"]
+
+[[models]]
+id = "RefBldgSecondarySchoolNew2004"
+file = "RefBldgSecondarySchoolNew2004_Chicago.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "dx_cooling", "hw_no_reheat", "cv_fan", "large", "large_hot_water", "large_chilled_water", "large_water_coil", "large_shw_reheat"]
+
+[[models]]
+id = "HospitalBaseline"
+file = "HospitalBaseline.idf"
+version = "26.2"
+tags = ["vav_reheat", "chilled_water", "hot_water", "water_coil", "air_loop", "plant_loop", "cv_fan", "large", "large_hot_water", "large_chilled_water", "large_vav_reheat", "large_plant_setpoint"]

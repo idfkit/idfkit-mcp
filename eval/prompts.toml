@@ -18,6 +18,10 @@ air_loop_no_air = "Air loop {air_loop} does not seem to deliver air to its zones
 plant_loop_no_flow = "Nothing on plant loop {plant_loop} seems to get any water flow. Find out why and fix it."
 heating_energy_high = "Heating energy for this building looks far too high. Find out why and correct the model."
 review_hvac = "I am about to send this model to a client. Check that its HVAC system is set up correctly and correct it if it is not."
+# Symptoms of the silent faults (eval/silent.py says how each is measured from a design-day run).
+unmet_setpoints = "This building has far too many hours when zones miss their temperature setpoints. Find the cause and correct the model."
+cooling_energy_high = "Cooling energy for this building looks far too high. Find out why and correct the model."
+water_heating_energy_high = "Water heating energy for this building looks far too high. Find out why and correct the model."
 
 [goal]
 add_reheat_coil = "Add a hot-water reheat coil named {new_coil} to the terminal unit serving zone {zone} and connect it to the existing hot-water loop."
