@@ -10,6 +10,7 @@ from idfkit.document import AnyIDFDocument
 from idfkit.hvac import check_topology
 from mcp.types import ToolAnnotations
 
+from idfkit_mcp.feature import model_graph_enabled
 from idfkit_mcp.models import IntegrityIssue, ModelIntegrityResult
 from idfkit_mcp.state import get_state
 
@@ -253,29 +254,46 @@ def _check_hvac_topology(doc: AnyIDFDocument) -> list[IntegrityIssue]:
     return issues
 
 
-@tool(annotations=_READ_ONLY)
-def check_model_integrity() -> ModelIntegrityResult:
-    """Domain-level pre-simulation QA — catches issues schema validation cannot.
+_DESCRIPTION = """\
+Domain-level pre-simulation QA — catches issues schema validation cannot.
 
-    Runs seven checks against the loaded model:
-    - Zones with no BuildingSurface:Detailed surfaces
-    - Missing required simulation control objects (Version, Building, Timestep, RunPeriod, SimulationControl)
-    - Orphan schedules (defined but not referenced by any object)
-    - Surface boundary condition mismatches (non-reciprocal 'Surface' pairs)
-    - Fenestration surfaces referencing non-existent host surfaces
-    - ZoneHVAC:EquipmentConnections referencing non-existent zones
-    - HVAC connections (category "hvac_topology", message prefixed with the code): T010/T011 branch
-      nodes that do not match or connect; T001-T003 an inlet, zone inlet or zone exhaust left open;
-      T004 a control node no flow passes; T030 a branch outlet nothing takes; T012 a branch missing
-      from its BranchList; T013 a coil or boiler on the wrong plant side; T090/T091 not checked.
-      Beyond 50, grouped by code.
+Runs {count} checks against the loaded model:
+- Zones with no BuildingSurface:Detailed surfaces
+- Missing required simulation control objects (Version, Building, Timestep, RunPeriod, SimulationControl)
+- Orphan schedules (defined but not referenced by any object)
+- Surface boundary condition mismatches (non-reciprocal 'Surface' pairs)
+- Fenestration surfaces referencing non-existent host surfaces
+- ZoneHVAC:EquipmentConnections referencing non-existent zones
+{topology}
+Use this after validate_model and before run_simulation. A model can pass
+validate_model but still fail these checks.
 
-    Use this after validate_model and before run_simulation. A model can pass
-    validate_model but still fail these checks.
+Preconditions: model loaded.
+Side effects: none — read-only."""
 
-    Preconditions: model loaded.
-    Side effects: none — read-only.
+_TOPOLOGY_DESCRIPTION = """\
+- HVAC connections (category "hvac_topology", message prefixed with the code): T010/T011 branch
+  nodes that do not match or connect; T001-T003 an inlet, zone inlet or zone exhaust left open;
+  T004 a control node no flow passes; T030 a branch outlet nothing takes; T012 a branch missing
+  from its BranchList; T013 a coil or boiler on the wrong plant side; T090/T091 not checked.
+  Beyond 50, grouped by code.
+"""
+
+
+def integrity_description(*, hvac_topology: bool) -> str:
+    """The tool description of ``check_model_integrity``, with or without its HVAC topology group.
+
+    The group belongs to the model-knowledge-graph feature; a server built with the feature switched
+    off (``idfkit_mcp.feature``) lists the description without it, as before the feature.
     """
+    if hvac_topology:
+        return _DESCRIPTION.format(count="seven", topology=_TOPOLOGY_DESCRIPTION)
+    return _DESCRIPTION.format(count="six", topology="")
+
+
+@tool(annotations=_READ_ONLY, description=integrity_description(hvac_topology=True))
+def check_model_integrity() -> ModelIntegrityResult:
+    """Run the domain-level checks; ``integrity_description`` is the description agents read."""
     state = get_state()
     doc = state.require_model()
 
@@ -286,8 +304,9 @@ def check_model_integrity() -> ModelIntegrityResult:
         ("surface_boundary_mismatches", _check_surface_boundary_mismatches),
         ("fenestration_host_check", _check_fenestration_hosts),
         ("hvac_zone_references", _check_hvac_zone_references),
-        ("hvac_topology", _check_hvac_topology),
     ]
+    if model_graph_enabled():
+        checks.append(("hvac_topology", _check_hvac_topology))
 
     all_issues: list[IntegrityIssue] = []
     checks_run: list[str] = []

@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from idfkit_mcp.feature import excluded_when_off
+
 # ---------------------------------------------------------------------------
 # Shared / reusable sub-models
 # ---------------------------------------------------------------------------
@@ -405,8 +407,10 @@ class ClassifiedWarning(BaseModel):
     category: str  # "convergence" | "geometry" | "unusual_value" | "hvac" | "other"
     message: str
     details: list[str]
-    kind: str = "other"  # message catalogue id (idfkit.simulation.MESSAGE_KINDS), or "other"
-    affected_objects: list[ObjectKey] = []  # objects the message names, model spelling
+    # message catalogue id (idfkit.simulation.MESSAGE_KINDS), or "other"
+    kind: str = Field(default="other", exclude_if=excluded_when_off)
+    # objects the message names, model spelling
+    affected_objects: list[ObjectKey] = Field(default=[], exclude_if=excluded_when_off)
 
 
 class SimulationQAFlag(BaseModel):
@@ -415,7 +419,8 @@ class SimulationQAFlag(BaseModel):
     severity: str  # "info" | "warning" | "critical"
     flag: str
     message: str
-    affected_objects: list[ObjectKey] = []  # objects the flag concerns, model spelling
+    # objects the flag concerns, model spelling
+    affected_objects: list[ObjectKey] = Field(default=[], exclude_if=excluded_when_off)
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +496,8 @@ class GetResultsSummaryResult(BaseModel):
     classified_warnings: list[ClassifiedWarning] | None = None
     qa_flags: list[SimulationQAFlag] | None = None
     notes: list[str] | None = None
-    link_coverage: Coverage | None = None  # result linking; None without a run of this session with SQLite output
+    # result linking; None without a run of this session with SQLite output
+    link_coverage: Coverage | None = Field(default=None, exclude_if=excluded_when_off)
 
 
 class OutputVariableEntry(BaseModel):
@@ -664,7 +670,8 @@ class ZonePeakLoad(BaseModel):
     multiplier: int = 1
     peak_timestamp: str | None = None
     components: list[PeakLoadComponent] = []
-    object: ObjectKey | None = None  # the Zone in the model's spelling; None when the model has no such zone
+    # the Zone in the model's spelling; None when the model has no such zone
+    object: ObjectKey | None = Field(default=None, exclude_if=excluded_when_off)
 
 
 class FacilityPeakSummary(BaseModel):
@@ -710,7 +717,8 @@ class PeakLoadAnalysisResult(BaseModel):
     sizing_heating: list[DesignDaySizing] = []
     total_floor_area_m2: float
     flags: list[str] = []
-    flag_details: list[PeakLoadFlag] = []  # one per entry of flags, same order, with affected_objects
+    # one per entry of flags, same order, with affected_objects
+    flag_details: list[PeakLoadFlag] = Field(default=[], exclude_if=excluded_when_off)
 
 
 # ---------------------------------------------------------------------------

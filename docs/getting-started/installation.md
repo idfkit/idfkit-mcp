@@ -180,6 +180,14 @@ IDFKIT_MCP_OUTPUT_DIRS=/workspace:/mnt/outputs idfkit-mcp
 Paths that resolve outside every listed root are rejected with a `ToolError`,
 including attempts via `..` traversal or symlinks.
 
+## Evaluation Switch
+
+`IDFKIT_MCP_MODEL_GRAPH` (`on` by default, or `off`) exists for the evaluation harness in `eval/`
+and is not a supported user setting. With `off` the server is built without the HVAC-topology and
+linked-results tools, resources and response fields, as it was before they were added, so that the
+harness compares the two from one checkout and one lock file. Any other value stops the server at
+start-up.
+
 ## Log Verbosity
 
 Control log output with the `IDFKIT_MCP_LOG_LEVEL` environment variable.

@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 
 from idfkit_mcp.app_meta import app_resource_meta
 from idfkit_mcp.compact_schema import compact_output_schema
+from idfkit_mcp.feature import model_graph_enabled
 from idfkit_mcp.models import (
     DesignDaySizing,
     FacilityPeakSummary,
@@ -518,7 +519,8 @@ def build_peak_load_analysis() -> PeakLoadAnalysisResult:
         sizing_cooling = _parse_sizing(sql, "Zone Sensible Cooling", zone_areas)
         sizing_heating = _parse_sizing(sql, "Zone Sensible Heating", zone_areas)
 
-    _attach_zone_objects([cooling, heating])
+    if model_graph_enabled():
+        _attach_zone_objects([cooling, heating])
     flag_details = _generate_flags(cooling, heating, sizing_cooling, sizing_heating, total_area)
 
     return PeakLoadAnalysisResult(
@@ -530,6 +532,31 @@ def build_peak_load_analysis() -> PeakLoadAnalysisResult:
         flags=[f.flag for f in flag_details],
         flag_details=flag_details,
     )
+
+
+def pre_feature_output_schema() -> dict[str, Any]:
+    """The output schema ``analyze_peak_loads`` listed before the model-knowledge-graph feature.
+
+    The feature added ``flag_details`` and each zone row's ``object``, and made the listed schema
+    compact to pay for them. A server built with the feature switched off (``idfkit_mcp.feature``)
+    lists the full schema without the two fields, which is what FastMCP derived from the return type
+    before them.
+    """
+    from fastmcp.tools.function_parsing import ParsedFunction
+    from fastmcp.utilities.json_schema import dereference_refs
+
+    def returns_analysis() -> PeakLoadAnalysisResult: ...
+
+    parsed = ParsedFunction.from_function(returns_analysis).output_schema
+    if parsed is None:  # pragma: no cover - a Pydantic return type always has a schema
+        msg = "PeakLoadAnalysisResult has no output schema"
+        raise RuntimeError(msg)
+    schema = dereference_refs(parsed)
+    properties: dict[str, Any] = schema["properties"]
+    del properties["flag_details"]
+    for side in ("cooling", "heating"):
+        del properties[side]["properties"]["zones"]["items"]["properties"]["object"]
+    return schema
 
 
 # ---------------------------------------------------------------------------

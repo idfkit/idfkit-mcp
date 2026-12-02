@@ -21,6 +21,7 @@ from fastmcp.server.providers import FileSystemProvider
 
 from idfkit_mcp.app_meta import ClaudeAppDomainMiddleware
 from idfkit_mcp.errors import FastMCPToolErrorLogFilter, ToolExecutionMiddleware
+from idfkit_mcp.feature import instructions_without_feature, read_switch, switch_off
 from idfkit_mcp.uploads import IdfUploadStore
 
 _INSTRUCTIONS = """\
@@ -105,24 +106,42 @@ def _distribution_version(distribution: str) -> str:
         return "not installed"
 
 
-mcp = FastMCP(
-    "idfkit",
-    instructions=_INSTRUCTIONS,
-    version=_distribution_version("idfkit-mcp"),
-    lifespan=_configure_logging,
-    providers=[FileSystemProvider(Path(__file__).parent / "tools"), uploads],
-)
-mcp.add_middleware(ToolExecutionMiddleware())
-mcp.add_middleware(ClaudeAppDomainMiddleware())
-logging.getLogger("fastmcp.server.server").addFilter(FastMCPToolErrorLogFilter())
+_tools = FileSystemProvider(Path(__file__).parent / "tools")
 
 
-@mcp.custom_route("/health", methods=["GET"])
-async def health_check(_request: Request) -> Response:
+async def _health_check(_request: Request) -> Response:
     """Health check endpoint for load balancer probes."""
     from starlette.responses import JSONResponse
 
     return JSONResponse({"status": "ok"})
+
+
+def create_server(*, model_graph: bool | None = None) -> FastMCP:
+    """Build the server.
+
+    Args:
+        model_graph: Whether the model-knowledge-graph feature is on. ``None`` reads
+            ``IDFKIT_MCP_MODEL_GRAPH`` now (see ``idfkit_mcp.feature``); the variable is not read again.
+    """
+    enabled = read_switch() if model_graph is None else model_graph
+    server = FastMCP(
+        "idfkit",
+        instructions=_INSTRUCTIONS if enabled else instructions_without_feature(_INSTRUCTIONS),
+        version=_distribution_version("idfkit-mcp"),
+        lifespan=_configure_logging,
+        providers=[_tools, uploads],
+    )
+    if not enabled:
+        # First, so that it is the outermost middleware and every later one runs inside its mark.
+        switch_off(server)
+    server.add_middleware(ToolExecutionMiddleware())
+    server.add_middleware(ClaudeAppDomainMiddleware())
+    server.custom_route("/health", methods=["GET"])(_health_check)
+    return server
+
+
+mcp = create_server()
+logging.getLogger("fastmcp.server.server").addFilter(FastMCPToolErrorLogFilter())
 
 
 def version_report() -> str:

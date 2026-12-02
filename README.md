@@ -100,6 +100,8 @@ The server reads these environment variables:
 | `IDFKIT_MCP_UPLOAD_DIR` | unset (in memory) | Directory for disk-backed uploads |
 | `IDFKIT_MCP_PUBLIC_URL` | unset | Public MCP URL of a hosted server (for example `https://server.idfkit.com/mcp`). Claude clients are served the app domain derived from it, which claude.ai requires to render the viewers and the file manager. |
 
+`IDFKIT_MCP_MODEL_GRAPH` (`on` by default, or `off`) exists for the evaluation harness in `eval/` and is not a supported user setting. With `off` the server is built without the HVAC-topology and linked-results tools, resources and response fields, as it was before they were added, so the harness can compare the two from one checkout.
+
 `IDFKIT_MCP_OUTPUT_DIRS` (allowed directories for files written by `save_model` and `export_timeseries`) and `IDFKIT_MCP_SIMULATION_DIR` (parent directory for simulation runs) are described in the [documentation](https://mcp.idfkit.com/docs/).
 
 ## Quick MCP Setup

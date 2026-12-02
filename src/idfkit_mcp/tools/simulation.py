@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from idfkit_mcp.app_meta import app_resource_meta
+from idfkit_mcp.feature import model_graph_enabled
 from idfkit_mcp.models import (
     ClassifiedWarning,
     EndUseRow,
@@ -659,7 +660,8 @@ def get_results_summary() -> GetResultsSummaryResult:
 
     # Results linked to objects exist only for a run this session started (FR-019); without one the
     # new fields stay empty and every existing field is computed as before.
-    linked = state.try_results()
+    # With the model-graph feature switched off (idfkit_mcp.feature) nothing is linked at all.
+    linked = state.try_results() if model_graph_enabled() else None
     index = linked[0] if linked is not None else None
     classified = _classify_warnings(errors, index)
 
