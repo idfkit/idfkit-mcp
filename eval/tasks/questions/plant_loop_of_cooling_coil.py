@@ -22,11 +22,11 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 
-def _target(doc: IDFDocument) -> tuple[str, str]:
+def _target(doc: AnyIDFDocument) -> tuple[str, str]:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         for _, entry in air_loop_entries(doc, loop):
             if entry.object_type not in WATER_COOLING_COILS:
@@ -37,15 +37,15 @@ def _target(doc: IDFDocument) -> tuple[str, str]:
     raise ValueError("no air loop with a water cooling coil on a plant loop")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"air_loop": _target(doc)[0]}
 
 
-def answer_key(doc: IDFDocument) -> str:
+def answer_key(doc: AnyIDFDocument) -> str:
     return _target(doc)[1]
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return answer is not None and single_name_matches(answer, answer_key(doc), plant_loop_names(doc))
 
 

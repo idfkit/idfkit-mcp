@@ -30,7 +30,7 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 SETPOINTS = (
@@ -40,7 +40,7 @@ SETPOINTS = (
 SETBACK = 10.0
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for obj_type, field in SETPOINTS:
         for setpoint in sorted_objects(doc, obj_type):
             zones = thermostat_zones(doc, obj_type, setpoint.name)
@@ -71,7 +71,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no thermostat heating setpoint with an evaluable schedule")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     setpoint = find(doc, d["object_type"], d["object_name"])
     if setpoint is None or not check_result_if_given(result):

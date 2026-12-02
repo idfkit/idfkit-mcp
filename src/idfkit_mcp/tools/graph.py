@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
-from idfkit import IDFDocument
+from idfkit.document import AnyIDFDocument
 from idfkit.graph import GraphEdge, GraphNode, ModelGraph, Subgraph
 from idfkit.hvac import HVACTopology, ObjectKey
 from mcp.types import ToolAnnotations
@@ -73,7 +73,7 @@ def _mirror(sub: Subgraph, *, simulated: bool, results_state: ResultsState | Non
     )
 
 
-def _start(doc: IDFDocument[Any], object_type: str, name: str) -> ObjectKey | str:
+def _start(doc: AnyIDFDocument, object_type: str, name: str) -> ObjectKey | str:
     if object_type.strip().lower() == "node":
         topo = HVACTopology.from_document(doc)
         try:

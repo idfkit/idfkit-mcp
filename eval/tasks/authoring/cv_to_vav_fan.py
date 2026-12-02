@@ -29,14 +29,14 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 NEW_FAN = "Added VAV Supply Fan"
 CV_FAN = "Fan:ConstantVolume"
 
 
-def target_loop(doc: IDFDocument) -> str:
+def target_loop(doc: AnyIDFDocument) -> str:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         for _, entry in air_loop_entries(doc, loop):
             if same(entry.object_type, CV_FAN) or (
@@ -46,11 +46,11 @@ def target_loop(doc: IDFDocument) -> str:
     raise ValueError("no air loop with a constant-volume fan on its branches")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"air_loop": target_loop(doc), "new_fan": NEW_FAN}
 
 
-def goal_met(doc: IDFDocument) -> bool:
+def goal_met(doc: AnyIDFDocument) -> bool:
     loop = find(doc, "AirLoopHVAC", target_loop(doc))
     if loop is None:
         return False
@@ -70,7 +70,7 @@ def goal_met(doc: IDFDocument) -> bool:
     return False
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return authoring_succeeded(doc, result, goal_met=goal_met(doc))
 
 

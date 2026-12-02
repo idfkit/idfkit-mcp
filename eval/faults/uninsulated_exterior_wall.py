@@ -27,7 +27,8 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 LAYERS = ["outside_layer", *(f"layer_{n}" for n in range(2, 11))]
@@ -40,7 +41,7 @@ def _r_value(construction: IDFObject) -> float:
     return calculate_r_value(construction)
 
 
-def _is_insulation(doc: IDFDocument, name: str) -> bool:
+def _is_insulation(doc: AnyIDFDocument, name: str) -> bool:
     material = find(doc, "Material", name)
     if material is not None:
         conductivity = numeric(material, "conductivity")
@@ -52,7 +53,7 @@ def _is_insulation(doc: IDFDocument, name: str) -> bool:
     return False
 
 
-def _exterior_walls(doc: IDFDocument) -> list[IDFObject]:
+def _exterior_walls(doc: AnyIDFDocument) -> list[IDFObject]:
     return [
         s
         for s in sorted_objects(doc, SURFACE)
@@ -60,7 +61,7 @@ def _exterior_walls(doc: IDFDocument) -> list[IDFObject]:
     ]
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     walls = _exterior_walls(doc)
     used = {text(w, "construction_name").casefold() for w in walls}
     for construction in sorted_objects(doc, "Construction"):
@@ -87,7 +88,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no insulated construction on an exterior wall")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     if not check_result_if_given(result):
         return False
     needed = 0.9 * float(injected.details["original_r"])

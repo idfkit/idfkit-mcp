@@ -33,14 +33,14 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 NEW_COIL = "Added Reheat Coil"
 COIL = "Coil:Heating:Water"
 
 
-def target_zone(doc: IDFDocument) -> str:
+def target_zone(doc: AnyIDFDocument) -> str:
     for zt in zone_terminals(doc):
         coil = reheat_coil(doc, zt.terminal)
         if zt.terminal.obj_type in SINGLE_DUCT_NO_REHEAT or (coil is not None and same(coil.name, NEW_COIL)):
@@ -48,11 +48,11 @@ def target_zone(doc: IDFDocument) -> str:
     raise ValueError("no zone served by a single-duct terminal without reheat")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"zone": target_zone(doc), "new_coil": NEW_COIL}
 
 
-def goal_met(doc: IDFDocument) -> bool:
+def goal_met(doc: AnyIDFDocument) -> bool:
     zone = target_zone(doc)
     hot_loops = {name.casefold() for name in loops_with_supply(doc, is_boiler)}
     for zt in zone_terminals(doc):
@@ -72,7 +72,7 @@ def goal_met(doc: IDFDocument) -> bool:
     return False
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return authoring_succeeded(doc, result, goal_met=goal_met(doc))
 
 

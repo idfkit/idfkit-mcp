@@ -33,13 +33,14 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 FIELD = "availability_schedule_name"
 
 
-def _zone(doc: IDFDocument, unit: IDFObject) -> str | None:
+def _zone(doc: AnyIDFDocument, unit: IDFObject) -> str | None:
     if unit.obj_type in PACKAGED_ZONE_UNITS:
         return zone_of_equipment(doc, unit)
     controlling = text(unit, "controlling_zone_or_thermostat_location")
@@ -53,14 +54,14 @@ def _zone(doc: IDFDocument, unit: IDFObject) -> str | None:
     return None
 
 
-def _mean(doc: IDFDocument, schedule: str) -> float | None:
+def _mean(doc: AnyIDFDocument, schedule: str) -> float | None:
     if not schedule:
         return 1.0
     stats = schedule_stats(doc, schedule)
     return None if stats is None else stats.mean
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for obj_type in (*PACKAGED_ZONE_UNITS, *PACKAGED_AIR_LOOP_UNITS):
         for unit in sorted_objects(doc, obj_type):
             zone = _zone(doc, unit)
@@ -82,7 +83,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no packaged unit with a known zone and an available schedule")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     unit = find(doc, injected.details["object_type"], injected.details["object_name"])
     if unit is None or not check_result_if_given(result):
         return False

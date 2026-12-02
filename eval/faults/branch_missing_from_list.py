@@ -31,13 +31,13 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 COIL = "Coil:Heating:Water"
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for loop_name in loops_with_supply(doc, is_boiler):
         side = plant_side(doc, loop_name, "demand")
         branch_list = find(doc, "BranchList", side.branch_list) if side is not None else None
@@ -60,7 +60,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no hot-water demand branch holding a water heating coil")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     side = plant_side(doc, d["loop"], "demand")
     if side is None:

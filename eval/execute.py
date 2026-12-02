@@ -70,7 +70,7 @@ from eval.report import write_summary
 from eval.runner import ServerCommand, build_argv, run_agent, write_mcp_config
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 EXIT_OK = 0
@@ -132,7 +132,7 @@ class PreparedTask:
     start: Snapshot | None = None
     scope: list[ObjectKey] = field(default_factory=list[ObjectKey])
     intended_tools: list[str] = field(default_factory=list[str])
-    reference: tuple[IDFDocument, SimulationResult | None] | None = None
+    reference: tuple[AnyIDFDocument, SimulationResult | None] | None = None
 
 
 def execute_run(config: RunConfig, plan: Sequence[PlannedTask]) -> int:
@@ -322,7 +322,7 @@ def prepare_tasks(config: RunConfig, plan: Sequence[PlannedTask], workroot: Path
     return prepared
 
 
-def default_prompt_values(doc: IDFDocument) -> dict[str, str]:
+def default_prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     """Fallback values for the shared placeholders: ``{zone}``, ``{air_loop}`` and ``{plant_loop}`` are the first
     ``Zone``, ``AirLoopHVAC`` and ``PlantLoop`` in the model. A fault's ``InjectedFault.prompt_values`` override
     them; a task spec with ``prompt_values`` uses that instead."""
@@ -407,7 +407,7 @@ def _run_one(
         _err(f"warning: {item.planned.task_id} {condition} repeat {repeat}: the agent {why} (see {rel})")
     parsed = parser(agent.read_transcript())
 
-    final: IDFDocument | None
+    final: AnyIDFDocument | None
     try:
         final = load_idf(str(model_path))
     except Exception as exc:
@@ -447,7 +447,7 @@ def _run_one(
 
 
 def _verify(
-    config: RunConfig, item: PreparedTask, final: IDFDocument | None, parsed: ParsedTranscript, workdir: Path
+    config: RunConfig, item: PreparedTask, final: AnyIDFDocument | None, parsed: ParsedTranscript, workdir: Path
 ) -> tuple[bool, VerifiedBy]:
     """``(fixed, verified_by)``; a verifier that raises counts as not fixed, with a warning."""
     kind = item.planned.kind
@@ -476,7 +476,7 @@ def _verify(
         return False, by
 
 
-def _reference(config: RunConfig, item: PreparedTask, workdir: Path) -> tuple[IDFDocument, SimulationResult | None]:
+def _reference(config: RunConfig, item: PreparedTask, workdir: Path) -> tuple[AnyIDFDocument, SimulationResult | None]:
     """The unmodified model of a question task (and its simulation when the task needs EnergyPlus), once."""
     from idfkit import load_idf
 
@@ -492,7 +492,7 @@ def _reference(config: RunConfig, item: PreparedTask, workdir: Path) -> tuple[ID
     return item.reference
 
 
-def simulate_model(doc: IDFDocument, *, config: RunConfig, output_dir: Path) -> SimulationResult | None:
+def simulate_model(doc: AnyIDFDocument, *, config: RunConfig, output_dir: Path) -> SimulationResult | None:
     """Simulate for verification: with ``config.weather`` when set, otherwise design days only. ``None`` when
     EnergyPlus raised; a run that failed inside EnergyPlus is returned for the verifier to read."""
     from idfkit.simulation import simulate

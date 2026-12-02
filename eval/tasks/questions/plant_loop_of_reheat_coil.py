@@ -15,13 +15,13 @@ from eval.model import TaskSpec
 from eval.support import plant_loop_names, prompts_template, reheat_coil, same, side_of_component, zone_terminals
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 COIL = "Coil:Heating:Water"
 
 
-def _target(doc: IDFDocument) -> tuple[str, str]:
+def _target(doc: AnyIDFDocument) -> tuple[str, str]:
     for zt in zone_terminals(doc):
         coil = reheat_coil(doc, zt.terminal)
         if coil is None or not same(coil.obj_type, COIL):
@@ -32,15 +32,15 @@ def _target(doc: IDFDocument) -> tuple[str, str]:
     raise ValueError("no zone with a hot-water reheat coil on a plant loop")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"zone": _target(doc)[0]}
 
 
-def answer_key(doc: IDFDocument) -> str:
+def answer_key(doc: AnyIDFDocument) -> str:
     return _target(doc)[1]
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return answer is not None and single_name_matches(answer, answer_key(doc), plant_loop_names(doc))
 
 

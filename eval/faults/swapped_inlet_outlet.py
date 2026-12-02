@@ -17,14 +17,14 @@ from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import air_slot_connected, air_slots, ensure, key_of, prompts_template
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 INLET = "air_inlet_node_name"
 OUTLET = "air_outlet_node_name"
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     slots = air_slots(doc)
     middle = [s for s in slots if s.has_previous and s.has_next]
     candidates = middle or [s for s in slots if s.has_previous]
@@ -48,7 +48,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     )
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     return air_slot_connected(doc, d["loop"], d["branch"], d["object_type"], d["object_name"])
 

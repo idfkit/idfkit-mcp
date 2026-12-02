@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.request import urlopen
 
-from idfkit import LATEST_VERSION, IDFDocument, get_schema
+from idfkit import LATEST_VERSION, get_schema
+from idfkit.document import AnyIDFDocument
 
 if TYPE_CHECKING:
     from idfkit.migration import MigrationReport
@@ -221,7 +222,7 @@ class ServerState:
     session ID on every connection.
     """
 
-    document: IDFDocument[Literal[True]] | None = None
+    document: AnyIDFDocument[Literal[True]] | None = None
     schema: EpJSONSchema | None = None
     file_path: Path | None = None
     simulation_result: SimulationResult | None = None
@@ -245,7 +246,7 @@ class ServerState:
 
     # The document the last run simulated, the model hash per (document, revision) already
     # computed, and the session's result index with the run identity it was built for.
-    _run_document: IDFDocument[Literal[True]] | None = dataclasses.field(default=None, repr=False)
+    _run_document: AnyIDFDocument | None = dataclasses.field(default=None, repr=False)
     _hash_seen: tuple[int, int, str] | None = dataclasses.field(default=None, repr=False)
     _result_index: tuple[tuple[object, ...], ResultIndex] | None = dataclasses.field(default=None, repr=False)
 
@@ -265,7 +266,7 @@ class ServerState:
     migration_lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock, repr=False)
     simulation_lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock, repr=False)
 
-    def require_model(self) -> IDFDocument[Literal[True]]:
+    def require_model(self) -> AnyIDFDocument[Literal[True]]:
         """Return the active document, auto-restoring from session if needed."""
         if self.document is None:
             self._try_restore_session()
@@ -396,7 +397,7 @@ class ServerState:
     # ------------------------------------------------------------------
 
     def record_simulation(
-        self, doc: IDFDocument[Literal[True]], result: SimulationResult, *, run_revision: int, model_hash: str
+        self, doc: AnyIDFDocument, result: SimulationResult, *, run_revision: int, model_hash: str
     ) -> None:
         """Record a run this server started: its result, the revision and model hash it simulated, its directory.
 
@@ -424,7 +425,7 @@ class ServerState:
         self._hash_seen = None
         self._result_index = None
 
-    def _current_hash(self, doc: IDFDocument[Literal[True]]) -> str:
+    def _current_hash(self, doc: AnyIDFDocument) -> str:
         """The model hash of *doc* as it is now, computed at most once per document revision."""
         seen = self._hash_seen
         if seen is not None and seen[0] == id(doc) and seen[1] == doc.revision:
@@ -435,7 +436,7 @@ class ServerState:
         self._hash_seen = (id(doc), doc.revision, digest)
         return digest
 
-    def _adopt_document(self, doc: IDFDocument[Literal[True]]) -> None:
+    def _adopt_document(self, doc: AnyIDFDocument) -> None:
         """Decide whether *doc*, which is not the document the run simulated, is still that model.
 
         This happens after a restart (the document was restored from its file) or after
@@ -484,7 +485,7 @@ class ServerState:
         return index, "fresh" if fresh else "stale"
 
     def _build_index(
-        self, doc: IDFDocument[Literal[True]], result: SimulationResult, run_revision: int, model_hash: str
+        self, doc: AnyIDFDocument, result: SimulationResult, run_revision: int, model_hash: str
     ) -> ResultIndex:
         from fastmcp.exceptions import ToolError
         from idfkit.simulation import ResultIndex
@@ -497,13 +498,13 @@ class ServerState:
         # Build from a private result handle: the session result's cached SQLite connection may
         # belong to another worker thread, and this one is closed once the index holds what it read.
         private = SimResult.from_directory(result.run_dir, output_prefix=result.output_prefix)
-        sql = private.sql
-        if sql is None:
+        if private.sql_path is None:
             msg = (
                 f"The last run in {result.run_dir} has no SQLite output, so its results cannot be linked to "
                 "objects. Run run_simulation again; it adds Output:SQLite."
             )
             raise ToolError(msg)
+        sql = private.sql
         try:
             index = ResultIndex.build(doc, private, run_revision=run_revision, run_model_hash=model_hash)
         finally:

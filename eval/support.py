@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from idfkit import IDFDocument, IDFObject, write_idf
+from idfkit import IDFObject, write_idf
+from idfkit.document import AnyIDFDocument
 
 from eval.model import ObjectKey
 
@@ -96,21 +97,21 @@ def key_of(obj: IDFObject) -> ObjectKey:
     return ObjectKey(obj.obj_type, obj.name)
 
 
-def sorted_objects(doc: IDFDocument, obj_type: str) -> list[IDFObject]:
+def sorted_objects(doc: AnyIDFDocument, obj_type: str) -> list[IDFObject]:
     """The objects of one type, sorted by case-folded name."""
     if obj_type not in doc:
         return []
     return sorted(doc.get_collection(obj_type), key=lambda o: o.name.casefold())
 
 
-def find(doc: IDFDocument, obj_type: str, name: str) -> IDFObject | None:
+def find(doc: AnyIDFDocument, obj_type: str, name: str) -> IDFObject | None:
     """The object of ``obj_type`` named ``name`` (case-insensitive), or ``None``."""
     if not name or obj_type not in doc:
         return None
     return doc.get_collection(obj_type).get(name)
 
 
-def find_by_name(doc: IDFDocument, obj_types: Iterable[str], name: str) -> IDFObject | None:
+def find_by_name(doc: AnyIDFDocument, obj_types: Iterable[str], name: str) -> IDFObject | None:
     for obj_type in obj_types:
         obj = find(doc, obj_type, name)
         if obj is not None:
@@ -118,7 +119,7 @@ def find_by_name(doc: IDFDocument, obj_types: Iterable[str], name: str) -> IDFOb
     return None
 
 
-def objects_of_types(doc: IDFDocument, predicate: Callable[[str], bool]) -> list[IDFObject]:
+def objects_of_types(doc: AnyIDFDocument, predicate: Callable[[str], bool]) -> list[IDFObject]:
     """Objects whose type satisfies ``predicate``, sorted by (type, name)."""
     found: list[IDFObject] = []
     for obj_type in sorted(doc.keys(), key=str.casefold):
@@ -127,7 +128,7 @@ def objects_of_types(doc: IDFDocument, predicate: Callable[[str], bool]) -> list
     return found
 
 
-def mentions(doc: IDFDocument, value: str, *, exclude: Iterable[ObjectKey] = ()) -> list[IDFObject]:
+def mentions(doc: AnyIDFDocument, value: str, *, exclude: Iterable[ObjectKey] = ()) -> list[IDFObject]:
     """Objects holding ``value`` (case-insensitive) in any field, extensible items included."""
     wanted = value.strip().casefold()
     skip = set(exclude)
@@ -150,7 +151,7 @@ def _holds(value: object, wanted: str) -> bool:
     return False
 
 
-def all_names(doc: IDFDocument) -> set[str]:
+def all_names(doc: AnyIDFDocument) -> set[str]:
     """Every object name and every string field value, case-folded: what a new name must not collide with."""
     seen: set[str] = set()
     for obj in doc.all_objects:
@@ -171,7 +172,7 @@ def _collect(value: object, seen: set[str]) -> None:
                     _collect(inner, seen)
 
 
-def unique_name(doc: IDFDocument, base: str) -> str:
+def unique_name(doc: AnyIDFDocument, base: str) -> str:
     """``base``, or ``base`` with the smallest numeric suffix that nothing in the model uses yet."""
     taken = all_names(doc)
     if base.casefold() not in taken:
@@ -222,7 +223,7 @@ def is_autosized(obj: IDFObject, field_name: str) -> bool:
 # --- nodes, branches and loops -----------------------------------------------------------------------------------
 
 
-def expand_nodes(doc: IDFDocument, name: str) -> list[str]:
+def expand_nodes(doc: AnyIDFDocument, name: str) -> list[str]:
     """A node name, or the members of the ``NodeList`` it names."""
     if not name:
         return []
@@ -232,7 +233,7 @@ def expand_nodes(doc: IDFDocument, name: str) -> list[str]:
     return item_values(node_list, "nodes", "node_name")
 
 
-def expand_zones(doc: IDFDocument, name: str) -> list[str]:
+def expand_zones(doc: AnyIDFDocument, name: str) -> list[str]:
     """A zone name, or the members of the ``ZoneList`` it names."""
     zone_list = find(doc, "ZoneList", name)
     if zone_list is None:
@@ -265,7 +266,7 @@ def branch_entries(branch: IDFObject) -> list[BranchEntry]:
     ]
 
 
-def branches_of_list(doc: IDFDocument, branch_list_name: str) -> list[IDFObject]:
+def branches_of_list(doc: AnyIDFDocument, branch_list_name: str) -> list[IDFObject]:
     """The ``Branch`` objects a ``BranchList`` names, in list order (missing branches left out)."""
     branch_list = find(doc, "BranchList", branch_list_name)
     if branch_list is None:
@@ -278,19 +279,19 @@ def branches_of_list(doc: IDFDocument, branch_list_name: str) -> list[IDFObject]
     return found
 
 
-def air_loop_branches(doc: IDFDocument, loop: IDFObject) -> list[IDFObject]:
+def air_loop_branches(doc: AnyIDFDocument, loop: IDFObject) -> list[IDFObject]:
     return branches_of_list(doc, text(loop, "branch_list_name"))
 
 
-def air_loop_entries(doc: IDFDocument, loop: IDFObject) -> list[tuple[IDFObject, BranchEntry]]:
+def air_loop_entries(doc: AnyIDFDocument, loop: IDFObject) -> list[tuple[IDFObject, BranchEntry]]:
     return [(branch, entry) for branch in air_loop_branches(doc, loop) for entry in branch_entries(branch)]
 
 
-def air_loop_supply_outlets(doc: IDFDocument, loop: IDFObject) -> list[str]:
+def air_loop_supply_outlets(doc: AnyIDFDocument, loop: IDFObject) -> list[str]:
     return expand_nodes(doc, text(loop, "supply_side_outlet_node_names"))
 
 
-def air_loop_of_branch(doc: IDFDocument, branch_name: str) -> IDFObject | None:
+def air_loop_of_branch(doc: AnyIDFDocument, branch_name: str) -> IDFObject | None:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         if any(same(b.name, branch_name) for b in air_loop_branches(doc, loop)):
             return loop
@@ -320,7 +321,7 @@ _PLANT_SIDE_FIELDS: dict[str, dict[PlantSideName, tuple[str, str]]] = {
 }
 
 
-def plant_sides(doc: IDFDocument) -> list[PlantSide]:
+def plant_sides(doc: AnyIDFDocument) -> list[PlantSide]:
     """Every side of every plant and condenser loop: loops sorted by (type, name), supply before demand."""
     sides: list[PlantSide] = []
     for loop_type, fields in _PLANT_SIDE_FIELDS.items():
@@ -330,22 +331,22 @@ def plant_sides(doc: IDFDocument) -> list[PlantSide]:
     return sides
 
 
-def plant_side(doc: IDFDocument, loop_name: str, side: PlantSideName) -> PlantSide | None:
+def plant_side(doc: AnyIDFDocument, loop_name: str, side: PlantSideName) -> PlantSide | None:
     for candidate in plant_sides(doc):
         if same(candidate.loop_name, loop_name) and candidate.side == side:
             return candidate
     return None
 
 
-def plant_loop_names(doc: IDFDocument) -> list[str]:
+def plant_loop_names(doc: AnyIDFDocument) -> list[str]:
     return [loop.name for loop_type in _PLANT_SIDE_FIELDS for loop in sorted_objects(doc, loop_type)]
 
 
-def side_branches(doc: IDFDocument, side: PlantSide) -> list[IDFObject]:
+def side_branches(doc: AnyIDFDocument, side: PlantSide) -> list[IDFObject]:
     return branches_of_list(doc, side.branch_list)
 
 
-def side_branch_names(doc: IDFDocument, side: PlantSide) -> list[str]:
+def side_branch_names(doc: AnyIDFDocument, side: PlantSide) -> list[str]:
     branch_list = find(doc, "BranchList", side.branch_list)
     return [] if branch_list is None else item_values(branch_list, "branches", "branch_name")
 
@@ -364,7 +365,7 @@ class Connectors:
         return [] if self.mixer is None else item_values(self.mixer, "branches", "inlet_branch_name")
 
 
-def side_connectors(doc: IDFDocument, side: PlantSide) -> Connectors:
+def side_connectors(doc: AnyIDFDocument, side: PlantSide) -> Connectors:
     connector_list = find(doc, "ConnectorList", side.connector_list)
     splitter: IDFObject | None = None
     mixer: IDFObject | None = None
@@ -379,7 +380,7 @@ def side_connectors(doc: IDFDocument, side: PlantSide) -> Connectors:
     return Connectors(splitter, mixer)
 
 
-def side_of_component(doc: IDFDocument, obj_type: str, name: str) -> tuple[PlantSide, IDFObject] | None:
+def side_of_component(doc: AnyIDFDocument, obj_type: str, name: str) -> tuple[PlantSide, IDFObject] | None:
     """The plant loop side and the branch holding a component, or ``None`` when no plant branch lists it."""
     for side in plant_sides(doc):
         for branch in side_branches(doc, side):
@@ -388,11 +389,11 @@ def side_of_component(doc: IDFDocument, obj_type: str, name: str) -> tuple[Plant
     return None
 
 
-def side_component_types(doc: IDFDocument, side: PlantSide) -> list[BranchEntry]:
+def side_component_types(doc: AnyIDFDocument, side: PlantSide) -> list[BranchEntry]:
     return [entry for branch in side_branches(doc, side) for entry in branch_entries(branch)]
 
 
-def loops_with_supply(doc: IDFDocument, predicate: Callable[[str], bool]) -> list[str]:
+def loops_with_supply(doc: AnyIDFDocument, predicate: Callable[[str], bool]) -> list[str]:
     """Names of plant loops (sorted) with a supply-side component whose type satisfies ``predicate``."""
     return [
         side.loop_name
@@ -424,7 +425,7 @@ def component_ports(obj: IDFObject, entry: BranchEntry | None = None) -> tuple[s
     return None
 
 
-def branch_chain_ok(doc: IDFDocument, branch: IDFObject, *, loop_outlets: Iterable[str] = ()) -> bool:
+def branch_chain_ok(doc: AnyIDFDocument, branch: IDFObject, *, loop_outlets: Iterable[str] = ()) -> bool:
     """Every component on ``branch`` carries the branch's nodes as its own ports, and consecutive components share
     a node. Components with no known port fields are skipped. ``loop_outlets``, when given, must contain the
     branch's last outlet node."""
@@ -442,7 +443,7 @@ def branch_chain_ok(doc: IDFDocument, branch: IDFObject, *, loop_outlets: Iterab
     return not (outlets and entries and not any(same(entries[-1].outlet, n) for n in outlets))
 
 
-def loop_branch_nodes(doc: IDFDocument) -> dict[str, set[str]]:
+def loop_branch_nodes(doc: AnyIDFDocument) -> dict[str, set[str]]:
     """``loop name (case-folded) -> case-folded node names`` on the loop's branches, air and plant loops."""
     nodes: dict[str, set[str]] = {}
     for loop in sorted_objects(doc, "AirLoopHVAC"):
@@ -461,19 +462,19 @@ def loop_branch_nodes(doc: IDFDocument) -> dict[str, set[str]]:
 # --- zones, terminals and air loops ------------------------------------------------------------------------------
 
 
-def zone_connections(doc: IDFDocument, zone_name: str) -> IDFObject | None:
+def zone_connections(doc: AnyIDFDocument, zone_name: str) -> IDFObject | None:
     for conn in sorted_objects(doc, "ZoneHVAC:EquipmentConnections"):
         if same(text(conn, "zone_name"), zone_name):
             return conn
     return None
 
 
-def zone_inlet_nodes(doc: IDFDocument, zone_name: str) -> list[str]:
+def zone_inlet_nodes(doc: AnyIDFDocument, zone_name: str) -> list[str]:
     conn = zone_connections(doc, zone_name)
     return [] if conn is None else expand_nodes(doc, text(conn, "zone_air_inlet_node_or_nodelist_name"))
 
 
-def zone_equipment(doc: IDFDocument, zone_name: str) -> list[IDFObject]:
+def zone_equipment(doc: AnyIDFDocument, zone_name: str) -> list[IDFObject]:
     """The objects in a zone's equipment list, in list order."""
     conn = zone_connections(doc, zone_name)
     if conn is None:
@@ -489,7 +490,7 @@ def zone_equipment(doc: IDFDocument, zone_name: str) -> list[IDFObject]:
     return found
 
 
-def zone_of_equipment(doc: IDFDocument, obj: IDFObject) -> str | None:
+def zone_of_equipment(doc: AnyIDFDocument, obj: IDFObject) -> str | None:
     """The zone whose equipment list holds ``obj``; zones visited in sorted order."""
     for zone in sorted_objects(doc, "Zone"):
         if any(key_of(e) == key_of(obj) for e in zone_equipment(doc, zone.name)):
@@ -506,7 +507,7 @@ class ZoneTerminal:
     terminal: IDFObject
 
 
-def zone_terminals(doc: IDFDocument) -> list[ZoneTerminal]:
+def zone_terminals(doc: AnyIDFDocument) -> list[ZoneTerminal]:
     """Every (zone, ADU, terminal), zones sorted by name, then equipment-list order."""
     found: list[ZoneTerminal] = []
     for zone in sorted_objects(doc, "Zone"):
@@ -519,7 +520,7 @@ def zone_terminals(doc: IDFDocument) -> list[ZoneTerminal]:
     return found
 
 
-def reheat_coil(doc: IDFDocument, terminal: IDFObject) -> IDFObject | None:
+def reheat_coil(doc: AnyIDFDocument, terminal: IDFObject) -> IDFObject | None:
     return find(doc, text(terminal, "reheat_coil_object_type"), text(terminal, "reheat_coil_name"))
 
 
@@ -532,7 +533,7 @@ def terminal_inlet_nodes(terminal: IDFObject) -> list[str]:
     ]
 
 
-def zones_served_by_air_loop(doc: IDFDocument, loop: IDFObject) -> list[str]:
+def zones_served_by_air_loop(doc: AnyIDFDocument, loop: IDFObject) -> list[str]:
     """Zones (sorted) supplied by an air loop: its supply paths are followed through zone splitters and supply
     plenums to the terminals they feed, and to zone inlet nodes fed directly."""
     reached = {n.casefold() for n in expand_nodes(doc, text(loop, "demand_side_inlet_node_names"))}
@@ -556,14 +557,14 @@ def zones_served_by_air_loop(doc: IDFDocument, loop: IDFObject) -> list[str]:
     return sorted(served, key=str.casefold)
 
 
-def air_loop_serving_zone(doc: IDFDocument, zone_name: str) -> IDFObject | None:
+def air_loop_serving_zone(doc: AnyIDFDocument, zone_name: str) -> IDFObject | None:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         if any(same(z, zone_name) for z in zones_served_by_air_loop(doc, loop)):
             return loop
     return None
 
 
-def thermostat_zones(doc: IDFDocument, setpoint_type: str, setpoint_name: str) -> list[str]:
+def thermostat_zones(doc: AnyIDFDocument, setpoint_type: str, setpoint_name: str) -> list[str]:
     """Zones (sorted) whose ``ZoneControl:Thermostat`` uses the given setpoint object."""
     zones: set[str] = set()
     for tstat in sorted_objects(doc, "ZoneControl:Thermostat"):
@@ -575,7 +576,7 @@ def thermostat_zones(doc: IDFDocument, setpoint_type: str, setpoint_name: str) -
     return sorted(zones, key=str.casefold)
 
 
-def surfaces_of_zone(doc: IDFDocument, zone_name: str) -> list[IDFObject]:
+def surfaces_of_zone(doc: AnyIDFDocument, zone_name: str) -> list[IDFObject]:
     """Heat-transfer surfaces of a zone: detailed and simple walls, roofs, floors (by ``zone_name`` or a space)."""
     spaces = {s.name.casefold() for s in sorted_objects(doc, "Space") if same(text(s, "zone_name"), zone_name)}
     found: list[IDFObject] = []
@@ -605,7 +606,7 @@ class ScheduleStats:
     mean: float
 
 
-def schedule_stats(doc: IDFDocument, name: str) -> ScheduleStats | None:
+def schedule_stats(doc: AnyIDFDocument, name: str) -> ScheduleStats | None:
     """Statistics of the schedule named ``name``; ``None`` when it is missing or cannot be evaluated."""
     from idfkit.schedules import values
 
@@ -621,7 +622,7 @@ def schedule_stats(doc: IDFDocument, name: str) -> ScheduleStats | None:
     return ScheduleStats(min(hourly), max(hourly), sum(hourly) / len(hourly))
 
 
-def schedule_type_limits(doc: IDFDocument, name: str) -> str:
+def schedule_type_limits(doc: AnyIDFDocument, name: str) -> str:
     schedule = doc.get_schedule(name) if name else None
     return "" if schedule is None else text(schedule, "schedule_type_limits_name")
 
@@ -634,7 +635,7 @@ def render_prompt(template: str, values: Mapping[str, str]) -> str:
     return template.format_map(dict(values))
 
 
-def default_prompt_values(doc: IDFDocument) -> dict[str, str]:
+def default_prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     """Placeholder values for templates rendered on an unmodified model (control tasks).
 
     ``zone``: the first zone (by name) with zone equipment, else the first zone. ``air_loop`` and ``plant_loop``:
@@ -662,7 +663,7 @@ def prompts_template(name: str) -> str:
 # --- connection check and simulation -----------------------------------------------------------------------------
 
 
-def connection_check_errors(doc: IDFDocument) -> list[str] | None:
+def connection_check_errors(doc: AnyIDFDocument) -> list[str] | None:
     """Messages of the connection check's error findings, or ``None`` when the check is unavailable.
 
     The check is ``idfkit.hvac.check_topology`` (contracts/idfkit-api.md). idfkit 1.2.0, the level the server pins,
@@ -676,7 +677,7 @@ def connection_check_errors(doc: IDFDocument) -> list[str] | None:
     check: object = getattr(module, "check_topology", None)
     if not callable(check):
         return None
-    findings = cast(Callable[[IDFDocument], Iterable[object]], check)(doc)
+    findings = cast(Callable[[AnyIDFDocument], Iterable[object]], check)(doc)
     errors: list[str] = []
     for finding in findings:
         if str(getattr(finding, "severity", "")) == "error":
@@ -708,7 +709,7 @@ class SizingFacts:
 
 def sizing_facts_from_result(result: SimulationResult | None) -> SizingFacts | None:
     """Sizing facts read from a simulation's SQL output; ``None`` without output or without sizing tables."""
-    if result is None or result.sql is None:
+    if result is None or result.sql_path is None:
         return None
     sql = result.sql
     facts = SizingFacts()
@@ -737,7 +738,7 @@ def _float(value: str) -> float | None:
 _SIZING_CACHE: dict[str, SizingFacts] = {}
 
 
-def design_day_sizing(doc: IDFDocument) -> SizingFacts:
+def design_day_sizing(doc: AnyIDFDocument) -> SizingFacts:
     """Sizing facts from a design-day-only run of ``doc`` (``simulate(..., design_day=True)``).
 
     Sizing depends only on the model's own design days, never on a weather file, so the result does not depend on
@@ -761,7 +762,7 @@ def design_day_sizing(doc: IDFDocument) -> SizingFacts:
     return facts
 
 
-def sizing_facts(doc: IDFDocument, result: SimulationResult | None) -> SizingFacts:
+def sizing_facts(doc: AnyIDFDocument, result: SimulationResult | None) -> SizingFacts:
     """Sizing facts from ``result`` when it carries them, else from a design-day run of ``doc``."""
     return sizing_facts_from_result(result) or design_day_sizing(doc)
 
@@ -803,7 +804,7 @@ class AirSlot:
         return self.index + 1 < len(self.entries)
 
 
-def air_slots(doc: IDFDocument) -> list[AirSlot]:
+def air_slots(doc: AnyIDFDocument) -> list[AirSlot]:
     """Every air loop branch component with ``air_inlet_node_name`` and ``air_outlet_node_name`` matching the
     branch: air loops by name, branches in branch-list order, components in branch order."""
     slots: list[AirSlot] = []
@@ -821,7 +822,7 @@ def air_slots(doc: IDFDocument) -> list[AirSlot]:
     return slots
 
 
-def air_slot_connected(doc: IDFDocument, loop_name: str, branch_name: str, obj_type: str, obj_name: str) -> bool:
+def air_slot_connected(doc: AnyIDFDocument, loop_name: str, branch_name: str, obj_type: str, obj_name: str) -> bool:
     """The component still sits on the branch, its air ports equal the branch's nodes, the whole branch is a
     connected chain (``branch_chain_ok``), and a last component's outlet is a supply outlet of the loop."""
     loop = find(doc, "AirLoopHVAC", loop_name)
@@ -848,7 +849,7 @@ def air_slot_connected(doc: IDFDocument, loop_name: str, branch_name: str, obj_t
 # --- authoring tasks ---------------------------------------------------------------------------------------------
 
 
-def authoring_succeeded(doc: IDFDocument, result: SimulationResult | None, *, goal_met: bool) -> bool:
+def authoring_succeeded(doc: AnyIDFDocument, result: SimulationResult | None, *, goal_met: bool) -> bool:
     """The success rule of an authoring task (R-14): the goal is met, the connection check reports no error finding,
     and the model simulates.
 

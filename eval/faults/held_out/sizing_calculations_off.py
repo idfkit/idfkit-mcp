@@ -23,14 +23,14 @@ from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import ensure, prompts_template, same, sorted_objects, text
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 CONTROL = "SimulationControl"
 FLAGS = ("do_zone_sizing_calculation", "do_system_sizing_calculation", "do_plant_sizing_calculation")
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     controls = sorted_objects(doc, CONTROL)
     ensure(bool(controls), "no SimulationControl object")
     control = controls[0]
@@ -46,7 +46,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     )
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     controls = sorted_objects(doc, CONTROL)
     if not controls:
         return False

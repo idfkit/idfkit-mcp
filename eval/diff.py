@@ -36,7 +36,7 @@ from eval.model import ObjectKey
 from eval.parsers import ParsedTranscript
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
 
 Fields = tuple[tuple[str, object], ...]
 
@@ -76,7 +76,7 @@ class ModelDiff:
         return [k for k in self.changed if k not in keys and k.object_type.casefold() not in whole_types]
 
 
-def snapshot(doc: IDFDocument) -> Snapshot:
+def snapshot(doc: AnyIDFDocument) -> Snapshot:
     """Read ``doc`` through idfkit's public API."""
     named: dict[ObjectKey, Fields] = {}
     unnamed: dict[str, Counter[Fields]] = {}

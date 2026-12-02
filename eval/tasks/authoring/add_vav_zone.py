@@ -30,14 +30,14 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 NEW_ZONE = "Added Zone"
 TERMINAL = "AirTerminal:SingleDuct:VAV:Reheat"
 
 
-def target_loop(doc: IDFDocument) -> str:
+def target_loop(doc: AnyIDFDocument) -> str:
     vav_zones = {zt.zone.casefold() for zt in zone_terminals(doc) if same(zt.terminal.obj_type, TERMINAL)}
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         if any(z.casefold() in vav_zones for z in zones_served_by_air_loop(doc, loop)):
@@ -45,11 +45,11 @@ def target_loop(doc: IDFDocument) -> str:
     raise ValueError("no air loop serving a VAV reheat terminal")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"air_loop": target_loop(doc), "new_zone": NEW_ZONE}
 
 
-def goal_met(doc: IDFDocument) -> bool:
+def goal_met(doc: AnyIDFDocument) -> bool:
     zone = find(doc, "Zone", NEW_ZONE)
     loop = find(doc, "AirLoopHVAC", target_loop(doc))
     if zone is None or loop is None or not surfaces_of_zone(doc, zone.name):
@@ -65,7 +65,7 @@ def goal_met(doc: IDFDocument) -> bool:
     )
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return authoring_succeeded(doc, result, goal_met=goal_met(doc))
 
 

@@ -28,7 +28,7 @@ from eval.model import FaultType, InjectedFault
 from eval.support import find, key_of, prompts_template, schedule_stats, sorted_objects, text, unique_name
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 GAIN = "Lights"
@@ -37,7 +37,7 @@ INVENTED = "Office Lighting Schedule"
 TOLERANCE = 1e-6
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for gain in sorted_objects(doc, GAIN):
         original = text(gain, FIELD)
         stats = schedule_stats(doc, original)
@@ -54,7 +54,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no Lights object with an evaluable schedule")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     gain = find(doc, GAIN, injected.details["object_name"])
     if gain is None:
         return False

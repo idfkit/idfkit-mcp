@@ -24,13 +24,13 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 TIE = 0.005
 
 
-def _loop_and_zones(doc: IDFDocument) -> tuple[str, list[str]]:
+def _loop_and_zones(doc: AnyIDFDocument) -> tuple[str, list[str]]:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         zones = zones_served_by_air_loop(doc, loop)
         if zones:
@@ -38,7 +38,7 @@ def _loop_and_zones(doc: IDFDocument) -> tuple[str, list[str]]:
     raise ValueError("no air loop serving a zone")
 
 
-def _loads(doc: IDFDocument, facts: SizingFacts) -> dict[str, float]:
+def _loads(doc: AnyIDFDocument, facts: SizingFacts) -> dict[str, float]:
     zones = _loop_and_zones(doc)[1]
     loads = {z: facts.zone_heating_loads[z.casefold()] for z in zones if z.casefold() in facts.zone_heating_loads}
     if not loads:
@@ -46,16 +46,16 @@ def _loads(doc: IDFDocument, facts: SizingFacts) -> dict[str, float]:
     return loads
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"air_loop": _loop_and_zones(doc)[0]}
 
 
-def answer_key(doc: IDFDocument) -> str:
+def answer_key(doc: AnyIDFDocument) -> str:
     loads = _loads(doc, design_day_sizing(doc))
     return max(sorted(loads, key=str.casefold), key=lambda z: loads[z])
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     if answer is None:
         return False
     loads = _loads(doc, sizing_facts(doc, result))

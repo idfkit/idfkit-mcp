@@ -7,7 +7,7 @@ from typing import Annotated, Any
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
-from idfkit import IDFDocument
+from idfkit.document import AnyIDFDocument
 from idfkit.hvac import HVACTopology
 from idfkit.simulation import LinkedMessage, ObjectKey, ObjectResults, Resolution, ResultFact, ResultIndex
 from mcp.types import ToolAnnotations
@@ -137,7 +137,7 @@ def _fit(found: ObjectResults, limit: int, results_state: ResultsState) -> m.Obj
 # ----------------------------------------------------------------------------------------------- #
 
 
-def _target(doc: IDFDocument[Any], object_type: str, name: str) -> ObjectKey:
+def _target(doc: AnyIDFDocument, object_type: str, name: str) -> ObjectKey:
     """The object or node asked about, in the model's spelling, or a ToolError naming the closest names."""
     if object_type.strip().lower() == "node":
         topo = HVACTopology.from_document(doc)

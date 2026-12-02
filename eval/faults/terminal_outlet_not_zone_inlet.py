@@ -30,7 +30,7 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 TERMINAL = "AirTerminal:SingleDuct:VAV:Reheat"
@@ -39,7 +39,7 @@ COIL_OUT = "air_outlet_node_name"
 ADU_OUT = "air_distribution_unit_outlet_node_name"
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for zt in zone_terminals(doc):
         if not same(zt.terminal.obj_type, TERMINAL):
             continue
@@ -77,7 +77,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no VAV reheat terminal whose outlet is its zone's inlet")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     terminal = find(doc, d["terminal_type"], d["terminal"])
     adu = find(doc, "ZoneHVAC:AirDistributionUnit", d["adu"])

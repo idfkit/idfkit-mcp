@@ -1,6 +1,6 @@
 [project]
 name = "idfkit-mcp"
-version = "0.11.1"
+version = "0.12.1"
 description = "An MCP server exposing EnergyPlus model authoring, validation, and simulation via idfkit"
 authors = [
     { name = "Samuel Letellier-Duchesne", email = "developers@idfkit.com" },
@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["energyplus", "mcp", "idfkit", "building-energy"]
 requires-python = ">=3.10,<4.0"
 dependencies = [
-    "idfkit==1.2.0",
+    "idfkit==1.3.0",
     "fastmcp[apps]>=3.2.0",
     "mcp>=1.2.0",
     "openstudio==3.11.0",
@@ -66,7 +66,7 @@ exclude = ["eval"]
 # Refresh after pushing to the idfkit branch: `make dev-idfkit`. Remove this table, and bump the pin
 # through bump-idfkit.yml, once idfkit is released.
 [tool.uv.sources]
-idfkit = { git = "https://github.com/idfkit/idfkit", branch = "claude/relaxed-brown-oug1gx" }
+idfkit = { git = "https://github.com/idfkit/idfkit", branch = "claude/sharp-curie-0zduzc" }
 
 [tool.pyright]
 pythonVersion = "3.10"

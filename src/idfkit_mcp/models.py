@@ -58,7 +58,9 @@ class ObjectKey(BaseModel):
     name: str
 
 
-UncoveredKind = Literal["hvac_template", "ems_program", "unclassified_type", "unlinked_result"]
+UncoveredKind = Literal[
+    "hvac_template", "ems_program", "unclassified_type", "unlinked_result", "skipped_table", "no_tabular_data"
+]
 """Closed set of parts a graph answer can leave out. Adding a kind is a minor change."""
 
 

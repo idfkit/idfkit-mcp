@@ -15,11 +15,11 @@ from eval.model import TaskSpec
 from eval.support import prompts_template, sorted_objects, zones_served_by_air_loop
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 
-def _target(doc: IDFDocument) -> tuple[str, list[str]]:
+def _target(doc: AnyIDFDocument) -> tuple[str, list[str]]:
     for loop in sorted_objects(doc, "AirLoopHVAC"):
         zones = zones_served_by_air_loop(doc, loop)
         if zones:
@@ -27,15 +27,15 @@ def _target(doc: IDFDocument) -> tuple[str, list[str]]:
     raise ValueError("no air loop serving a zone")
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"air_loop": _target(doc)[0]}
 
 
-def answer_key(doc: IDFDocument) -> str:
+def answer_key(doc: AnyIDFDocument) -> str:
     return join_key(_target(doc)[1])
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     zones = [z.name for z in sorted_objects(doc, "Zone")]
     return answer is not None and name_set_matches(answer, split_key(answer_key(doc)), zones)
 

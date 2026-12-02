@@ -43,7 +43,8 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 THERMOSTAT = "ZoneControl:Thermostat"
@@ -58,7 +59,7 @@ CONTROL_SLOTS = 4
 MARGIN = 1.0
 
 
-def _heating_maximum(doc: IDFDocument, thermostat: IDFObject) -> float | None:
+def _heating_maximum(doc: AnyIDFDocument, thermostat: IDFObject) -> float | None:
     """The highest yearly maximum among the heating setpoint schedules a thermostat can use; ``None`` without one."""
     best: float | None = None
     for n in range(1, CONTROL_SLOTS + 1):
@@ -71,7 +72,7 @@ def _heating_maximum(doc: IDFDocument, thermostat: IDFObject) -> float | None:
     return best
 
 
-def _cover(doc: IDFDocument, zone: str) -> IDFObject | None:
+def _cover(doc: AnyIDFDocument, zone: str) -> IDFObject | None:
     """The thermostat covering ``zone``: one naming the zone itself first, then one naming a list that holds it."""
     thermostats = sorted_objects(doc, THERMOSTAT)
     for thermostat in thermostats:
@@ -83,7 +84,7 @@ def _cover(doc: IDFDocument, zone: str) -> IDFObject | None:
     return None
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     controlling = {text(obj, CONTROLLING_ZONE_FIELD).casefold() for obj in doc.all_objects}
     for zone in sorted_objects(doc, "Zone"):
         thermostat = _cover(doc, zone.name)
@@ -117,7 +118,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no equipped, non-controlling zone under a thermostat with an evaluable heating setpoint")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     if not check_result_if_given(result):
         return False
     zone, floor = injected.details["zone"], float(injected.details["heating_max"]) - MARGIN

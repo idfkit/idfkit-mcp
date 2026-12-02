@@ -25,7 +25,8 @@ from eval.model import FaultType, InjectedFault
 from eval.support import check_result_if_given, find, key_of, prompts_template, same, sorted_objects, text
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 SURFACE = "BuildingSurface:Detailed"
@@ -35,7 +36,7 @@ EXPOSED = {CONDITION: "Outdoors", PARTNER: "", "sun_exposure": "SunExposed", "wi
 SEPARATOR = "\t"
 
 
-def _interzone_walls(doc: IDFDocument) -> dict[str, list[tuple[IDFObject, IDFObject]]]:
+def _interzone_walls(doc: AnyIDFDocument) -> dict[str, list[tuple[IDFObject, IDFObject]]]:
     """``zone -> [(wall, partner)]`` for walls matched one-to-one with a wall of another zone; zones as written.
 
     A wall or partner that a third surface also names as its boundary object is left out: exposing such a pair
@@ -61,7 +62,7 @@ def _interzone_walls(doc: IDFDocument) -> dict[str, list[tuple[IDFObject, IDFObj
     return by_zone
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     by_zone = _interzone_walls(doc)
     if not by_zone:
         raise ValueError("no zone with interzone walls")
@@ -93,7 +94,7 @@ def _interior(wall: IDFObject | None, partner: IDFObject | None) -> bool:
     )
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     if not check_result_if_given(result):
         return False
     for pair in injected.details["pairs"].split(";"):

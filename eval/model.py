@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeAlias, TypeVar, cast, get_args
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 Layer = Literal["topology", "results"]
@@ -98,11 +98,11 @@ class InjectedFault:
     details: dict[str, str] = field(default_factory=dict[str, str])
 
 
-Injector: TypeAlias = "Callable[[IDFDocument], InjectedFault]"
-FaultVerifier: TypeAlias = "Callable[[IDFDocument, SimulationResult | None, InjectedFault], bool]"
-TaskVerifier: TypeAlias = "Callable[[IDFDocument, SimulationResult | None, str | None], bool]"
-AnswerKey: TypeAlias = "Callable[[IDFDocument], str]"
-PromptValues: TypeAlias = "Callable[[IDFDocument], dict[str, str]]"
+Injector: TypeAlias = "Callable[[AnyIDFDocument], InjectedFault]"
+FaultVerifier: TypeAlias = "Callable[[AnyIDFDocument, SimulationResult | None, InjectedFault], bool]"
+TaskVerifier: TypeAlias = "Callable[[AnyIDFDocument, SimulationResult | None, str | None], bool]"
+AnswerKey: TypeAlias = "Callable[[AnyIDFDocument], str]"
+PromptValues: TypeAlias = "Callable[[AnyIDFDocument], dict[str, str]]"
 
 
 @dataclass(frozen=True)

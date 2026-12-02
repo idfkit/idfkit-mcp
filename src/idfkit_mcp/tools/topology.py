@@ -10,7 +10,8 @@ from typing import Annotated, Any, Literal, cast
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
-from idfkit import IDFDocument, IDFObject
+from idfkit import IDFObject
+from idfkit.document import AnyIDFDocument
 from idfkit.hvac import (
     ComponentCategory,
     ConnectionType,
@@ -165,7 +166,7 @@ def _parse_fluid(fluid: str | None) -> Fluid | None:
         raise ToolError(msg) from None
 
 
-def _canonical_type(doc: IDFDocument[Any], object_type: str) -> str:
+def _canonical_type(doc: AnyIDFDocument, object_type: str) -> str:
     wanted = object_type.upper()
     for present in doc.collections:
         if present.upper() == wanted:
@@ -179,7 +180,7 @@ def _canonical_type(doc: IDFDocument[Any], object_type: str) -> str:
     raise ToolError(msg)
 
 
-def find_object(doc: IDFDocument[Any], object_type: str, name: str) -> IDFObject:
+def find_object(doc: AnyIDFDocument, object_type: str, name: str) -> IDFObject:
     """Find an object case-insensitively, or raise a ToolError naming the closest names."""
     collection = doc.get_collection(_canonical_type(doc, object_type))
     obj = collection.get(name) if name else None
@@ -195,7 +196,7 @@ def find_object(doc: IDFDocument[Any], object_type: str, name: str) -> IDFObject
 # ----------------------------------------------------------------------------------------------- #
 
 
-def _family(topo: HVACTopology, doc: IDFDocument[Any], obj: IDFObject) -> tuple[m.ObjectKey | None, list[m.ObjectKey]]:
+def _family(topo: HVACTopology, doc: AnyIDFDocument, obj: IDFObject) -> tuple[m.ObjectKey | None, list[m.ObjectKey]]:
     """Parent: the equipment that names this object and has parent uses. Children: the reverse."""
     parent: m.ObjectKey | None = None
     for referrer in doc.get_referencing(obj.name):
@@ -212,12 +213,12 @@ def _family(topo: HVACTopology, doc: IDFDocument[Any], obj: IDFObject) -> tuple[
     return parent, children
 
 
-def _named(doc: IDFDocument[Any], name: str) -> list[IDFObject]:
+def _named(doc: AnyIDFDocument, name: str) -> list[IDFObject]:
     """Objects of any type with this name: the targets a reference name can resolve to."""
     return [obj for collection in doc.collections.values() if (obj := collection.get(name)) is not None]
 
 
-def _nodelist_members(doc: IDFDocument[Any], topo: HVACTopology, name: str) -> list[str] | None:
+def _nodelist_members(doc: AnyIDFDocument, topo: HVACTopology, name: str) -> list[str] | None:
     """The used nodes a NodeList names, in the model's spelling, or None when there is no such list."""
     if "NodeList" not in doc or (nodelist := doc.get_collection("NodeList").get(name)) is None:
         return None
@@ -232,7 +233,7 @@ def _nodelist_members(doc: IDFDocument[Any], topo: HVACTopology, name: str) -> l
     return members
 
 
-def _node_trace(doc: IDFDocument[Any], topo: HVACTopology, name: str, walk: dict[str, Any]) -> m.HVACTrace:
+def _node_trace(doc: AnyIDFDocument, topo: HVACTopology, name: str, walk: dict[str, Any]) -> m.HVACTrace:
     try:
         nodes = [topo.uses(name)[0].node]
         start = m.TraceStart(object_type="Node", name=nodes[0])
@@ -277,7 +278,7 @@ def _unique(keys: Iterable[m.ObjectKey]) -> list[m.ObjectKey]:
 
 def _object_trace(
     topo: HVACTopology,
-    doc: IDFDocument[Any],
+    doc: AnyIDFDocument,
     obj: IDFObject,
     walk: dict[str, Any],
 ) -> m.HVACTrace:

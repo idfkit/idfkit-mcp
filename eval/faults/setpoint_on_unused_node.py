@@ -27,7 +27,7 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 FIELD = "setpoint_node_or_nodelist_name"
@@ -37,7 +37,7 @@ def _is_setpoint_manager(obj_type: str) -> bool:
     return obj_type.casefold().startswith("setpointmanager:")
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     loops = loop_branch_nodes(doc)
     for spm in objects_of_types(doc, _is_setpoint_manager):
         node = text(spm, FIELD)
@@ -64,7 +64,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no setpoint manager on a loop branch node")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     spm = find(doc, d["object_type"], d["object_name"])
     if spm is None:

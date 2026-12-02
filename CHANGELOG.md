@@ -7,9 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-21
+
+### Changed
+
+- The server requires idfkit 1.3.0rc2, whose loaders type a model as `AnyIDFDocument`: what every
+  supported EnergyPlus release declares. The server's document is annotated so, and
+  `run_simulation` reaches `OutputControl:Files`, which arrived in 9.4, through
+  `as_version(doc, since="9.4")`. ([#100](https://github.com/idfkit/idfkit-mcp/pull/100))
+- `check_model_integrity`, `get_zone_properties`, `view_schedules` and `run_simulation` read
+  fields through idfkit's typed objects, so pyright reports a misspelled field or one some
+  supported release lacks, and create objects through typed collections. A model that leaves a
+  required field blank is still checked: the object is skipped, as before, rather than ending
+  the check that read it. Tool output is unchanged.
+  ([#99](https://github.com/idfkit/idfkit-mcp/pull/99))
+- The offer `notify-dependents.yml` sends after a release names that release: it passes
+  `offered_by` (`idfkit-mcp 0.12.0`) to each dependent's `bump-idfkit.yml`, so the pull request
+  says which release offered the level.
+- `notify-dependents.yml` waits until PyPI lists the release among the package's releases, which
+  is what each dependent's order check reads, as well as serving the release's own metadata.
+
+### Fixed
+
+- The file manager and the four viewers render on claude.ai. Each app declares a fixed
+  `_meta.ui.domain` under `idfkit.com`, which ChatGPT requires, but claude.ai refuses to render an
+  app whose domain is not the first 32 hex characters of the SHA-256 of the server's public URL
+  followed by `.claudemcpcontent.com`. For a client that identifies itself as Claude, the server now
+  serves that domain, derived from the new `IDFKIT_MCP_PUBLIC_URL` variable, or no domain when the
+  variable is unset. Other clients see the `idfkit.com` domains as before.
+  ([#101](https://github.com/idfkit/idfkit-mcp/pull/101))
+- Under idfkit 1.3.0rc2, `analyze_peak_loads` again reports a sizing or peak table the run did
+  not write (a heating table after a design-day-only run, for example) as unavailable, instead
+  of failing with `Not found`. ([#100](https://github.com/idfkit/idfkit-mcp/pull/100))
+
+## [0.12.0] - 2026-11-13
+
 ### Added
 
-- The site and the README adopt the idfkit visual identity at `identity-2026.5`. The `material` derivation and the files for `mcp.idfkit.com` are vendored under `docs/identity/` as the build of idfkit-brand wrote them; `mkdocs.yml` reads the palette, the logo, the favicon and the stylesheets from there, the fonts are self-hosted, and every page carries the favicon set, the social image and a footer with the ownership line and the family links. `docs/stylesheets/extra.css` holds layout rules only. The level is declared at `[tool.idfkit.identity]` in `pyproject.toml`, and `.github/workflows/check-identity.yml` checks the vendored files and the README header against the tag.
+- The site and the README adopt the idfkit visual identity at `identity-2026.5`. The `material` derivation and the files for `mcp.idfkit.com` are vendored under `docs/identity/` as the build of idfkit-brand wrote them; `mkdocs.yml` reads the palette, the logo, the favicon and the stylesheets from there, the fonts are self-hosted, and every page carries the favicon set, the social image and a footer with the ownership line and the family links. `docs/stylesheets/extra.css` holds layout rules only. The level is declared at `[tool.idfkit.identity]` in `pyproject.toml`, and `.github/workflows/check-identity.yml` checks the vendored files and the README header against the tag. ([#92](https://github.com/idfkit/idfkit-mcp/pull/92), [#93](https://github.com/idfkit/idfkit-mcp/pull/93))
+
+### Changed
+
+- The server requires idfkit 1.2.0, up from 1.1.1. The tools now run against that release of the library; see the [idfkit 1.2.0 changelog](https://github.com/idfkit/idfkit/blob/main/CHANGELOG.md) for its changes. ([#90](https://github.com/idfkit/idfkit-mcp/pull/90))
+
+### Fixed
+
+- The README states the server as it runs. It counts 39 tools in eleven categories, 10 resources and 4 resource templates; lists the upload tools, the `sse` transport, `--version` and the environment variables the server reads; names the tools that do not return Pydantic models; limits session persistence to the stdio transport and to authenticated or OpenAI HTTP sessions; states that no prebuilt Docker image is published; and describes the current release procedure. ([#94](https://github.com/idfkit/idfkit-mcp/pull/94))
 
 - `trace_hvac` traces one HVAC node, `NodeList`, zone or component: the node uses with the role
   EnergyPlus gives each field, producers and consumers, controls, the loops it sits on (kind, side,
@@ -286,7 +329,9 @@ Initial public release.
 - Session persistence across server restarts.
 - PyPI trusted publishing (OIDC) for releases.
 
-[unreleased]: https://github.com/idfkit/idfkit-mcp/compare/v0.11.1...HEAD
+[unreleased]: https://github.com/idfkit/idfkit-mcp/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/idfkit/idfkit-mcp/compare/v0.12.0...v0.12.1
+[0.12.0]: https://github.com/idfkit/idfkit-mcp/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/idfkit/idfkit-mcp/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/idfkit/idfkit-mcp/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/idfkit/idfkit-mcp/compare/v0.9.3...v0.10.0

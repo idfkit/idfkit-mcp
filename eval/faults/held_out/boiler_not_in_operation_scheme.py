@@ -43,7 +43,8 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 LOOP = "PlantLoop"
@@ -53,14 +54,14 @@ MAX_SLOTS = 20
 """More control schemes, load ranges or directly listed equipment than any EnergyPlus object allows."""
 
 
-def _loop_boilers(doc: IDFDocument, loop_name: str) -> list[str]:
+def _loop_boilers(doc: AnyIDFDocument, loop_name: str) -> list[str]:
     side = plant_side(doc, loop_name, "supply")
     if side is None:
         return []
     return [e.name for e in side_component_types(doc, side) if is_boiler(e.object_type)]
 
 
-def _schemes(doc: IDFDocument, loop_name: str) -> list[IDFObject]:
+def _schemes(doc: AnyIDFDocument, loop_name: str) -> list[IDFObject]:
     """The operation scheme objects (load range, component setpoint, ...) of a loop, in the order it lists them."""
     loop = find(doc, LOOP, loop_name)
     holder = find(doc, SCHEMES, text(loop, "plant_equipment_operation_scheme_name")) if loop is not None else None
@@ -74,7 +75,7 @@ def _schemes(doc: IDFDocument, loop_name: str) -> list[IDFObject]:
     return found
 
 
-def _range_lists(doc: IDFDocument, scheme: IDFObject, *, live_only: bool) -> list[IDFObject]:
+def _range_lists(doc: AnyIDFDocument, scheme: IDFObject, *, live_only: bool) -> list[IDFObject]:
     """Equipment lists of a scheme's ranges; with ``live_only``, only ranges whose upper limit exceeds the lower."""
     found: list[IDFObject] = []
     for n in range(1, MAX_SLOTS + 1):
@@ -88,7 +89,7 @@ def _range_lists(doc: IDFDocument, scheme: IDFObject, *, live_only: bool) -> lis
     return found
 
 
-def _dispatched(doc: IDFDocument, loop_name: str) -> set[str]:
+def _dispatched(doc: AnyIDFDocument, loop_name: str) -> set[str]:
     """Case-folded names of the equipment the loop's operation schemes can call."""
     names: set[str] = set()
     for scheme in _schemes(doc, loop_name):
@@ -100,7 +101,7 @@ def _dispatched(doc: IDFDocument, loop_name: str) -> set[str]:
     return names
 
 
-def _cold_zone(doc: IDFDocument) -> str:
+def _cold_zone(doc: AnyIDFDocument) -> str:
     for zt in zone_terminals(doc):
         coil = reheat_coil(doc, zt.terminal)
         if coil is not None and same(coil.obj_type, "Coil:Heating:Water"):
@@ -108,7 +109,7 @@ def _cold_zone(doc: IDFDocument) -> str:
     return default_prompt_values(doc)["zone"]
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for loop_name in loops_with_supply(doc, is_boiler):
         boilers = {name.casefold() for name in _loop_boilers(doc, loop_name)}
         changed: list[IDFObject] = []
@@ -131,7 +132,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no hot-water loop whose operation scheme lists its boiler")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     if not check_result_if_given(result):
         return False
     loop_name = injected.details["loop"]

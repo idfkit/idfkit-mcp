@@ -9,16 +9,18 @@ from sqlite3 import OperationalError
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp import Context
-from fastmcp.apps import AppConfig, ResourceCSP, app_config_to_meta_dict
+from fastmcp.apps import AppConfig, app_config_to_meta_dict
 from fastmcp.exceptions import ToolError
 from fastmcp.resources.function_resource import resource
 from fastmcp.tools import tool
 from fastmcp.tools.base import ToolResult
-from idfkit import IDFDocument
+from idfkit.document import AnyIDFDocument
 from idfkit.simulation import ObjectKey
+from idfkit.versioned import as_version
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from idfkit_mcp.app_meta import app_resource_meta
 from idfkit_mcp.models import (
     ClassifiedWarning,
     EndUseRow,
@@ -43,6 +45,10 @@ from idfkit_mcp.tools.topology import coverage_model
 
 if TYPE_CHECKING:
     from idfkit.simulation import LinkedMessage, ResultIndex
+
+if TYPE_CHECKING:
+    # The object classes exist only in idfkit's stubs.
+    from idfkit.document import AnyOutputTableSummaryReportsReportsItem
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +128,7 @@ def _serialize_simulation_errors(errors: Any) -> dict[str, Any]:
     return error_detail
 
 
-def _ensure_sqlite_output(doc: IDFDocument[Literal[True]]) -> None:
+def _ensure_sqlite_output(doc: AnyIDFDocument) -> None:
     """Ensure simulations produce SQLite tabular output for downstream tools.
 
     Many read-only tools and embedded apps rely on the EnergyPlus SQLite file.
@@ -130,23 +136,21 @@ def _ensure_sqlite_output(doc: IDFDocument[Literal[True]]) -> None:
     than adding duplicates.  Also override ``OutputControl:Files`` when it
     explicitly suppresses SQLite or tabular output.
     """
-    if "Output:SQLite" not in doc:
-        doc.add("Output:SQLite", "", option_type="SimpleAndTabular")
+    obj = doc.output_sqlite.first()
+    if obj is None:
+        doc.output_sqlite.add(option_type="SimpleAndTabular")
         logger.info("Added Output:SQLite with option_type=SimpleAndTabular before simulation")
-    else:
-        obj = doc["Output:SQLite"].first()
-        if not obj:
-            doc.add("Output:SQLite", "", option_type="SimpleAndTabular")
-            logger.info("Added missing Output:SQLite entry to existing collection before simulation")
-        elif obj.option_type != "SimpleAndTabular":
-            obj.option_type = "SimpleAndTabular"
-            logger.info("Updated Output:SQLite to option_type=SimpleAndTabular before simulation")
+    elif obj.option_type != "SimpleAndTabular":
+        obj.option_type = "SimpleAndTabular"
+        logger.info("Updated Output:SQLite to option_type=SimpleAndTabular before simulation")
 
     # OutputControl:Files can suppress SQLite/tabular file generation even when
-    # Output:SQLite is present. Force the relevant flags to "Yes".
-    if "OutputControl:Files" in doc:
-        ctrl = doc["OutputControl:Files"].first()
-        if ctrl:
+    # Output:SQLite is present. Force the relevant flags to "Yes". The type arrived
+    # in EnergyPlus 9.4, so narrow the model to the releases since then before reading it;
+    # since="9.4" grows as idfkit adopts new releases, so there is no list to keep current.
+    if doc.version >= (9, 4, 0):
+        ctrl = as_version(doc, since="9.4").output_control_files.first()
+        if ctrl is not None:
             changed = False
             if ctrl.output_sqlite != "Yes":
                 ctrl.output_sqlite = "Yes"
@@ -158,8 +162,16 @@ def _ensure_sqlite_output(doc: IDFDocument[Literal[True]]) -> None:
                 logger.info("Enabled output_sqlite and output_tabular in OutputControl:Files")
 
 
-# Summary reports that downstream tools and viewers require.
-_REQUIRED_SUMMARY_REPORTS = frozenset({
+# Summary reports that downstream tools and viewers require. Typed as literals so pyright checks
+# each name against the report_name choices of every supported release.
+_RequiredSummaryReport = Literal[
+    "AnnualBuildingUtilityPerformanceSummary",
+    "InputVerificationandResultsSummary",
+    "SensibleHeatGainSummary",
+    "SystemSummary",
+    "HVACSizingSummary",
+]
+_REQUIRED_SUMMARY_REPORTS: frozenset[_RequiredSummaryReport] = frozenset({
     "AnnualBuildingUtilityPerformanceSummary",
     "InputVerificationandResultsSummary",
     "SensibleHeatGainSummary",
@@ -168,18 +180,18 @@ _REQUIRED_SUMMARY_REPORTS = frozenset({
 })
 
 
-def _ensure_summary_reports(doc: IDFDocument[Literal[True]]) -> None:
+def _ensure_summary_reports(doc: AnyIDFDocument) -> None:
     """Ensure ``Output:Table:SummaryReports`` includes reports needed by downstream tools."""
     if "Output:Table:SummaryReports" not in doc:
-        doc.add(
-            "Output:Table:SummaryReports",
-            fields={"reports": [{"report_name": name} for name in sorted(_REQUIRED_SUMMARY_REPORTS)]},
-        )
+        reports: list[AnyOutputTableSummaryReportsReportsItem] = [
+            {"report_name": name} for name in sorted(_REQUIRED_SUMMARY_REPORTS)
+        ]
+        doc.output_table_summary_reports.add(reports=reports)
         logger.info("Added Output:Table:SummaryReports with %s", sorted(_REQUIRED_SUMMARY_REPORTS))
         return
 
-    obj = doc["Output:Table:SummaryReports"].first()
-    if not obj:
+    obj = doc.output_table_summary_reports.first()
+    if obj is None:
         return
 
     existing = {group.report_name for group in obj.reports if group.report_name is not None}
@@ -194,7 +206,7 @@ def _ensure_summary_reports(doc: IDFDocument[Literal[True]]) -> None:
     }:
         return
 
-    missing = _REQUIRED_SUMMARY_REPORTS - existing
+    missing = {name for name in _REQUIRED_SUMMARY_REPORTS if name not in existing}
     if not missing:
         return
 
@@ -203,7 +215,7 @@ def _ensure_summary_reports(doc: IDFDocument[Literal[True]]) -> None:
     logger.info("Added missing summary reports: %s", sorted(missing))
 
 
-def prepare_for_energyplus(doc: IDFDocument[Literal[True]]) -> IDFDocument[Literal[True]]:
+def prepare_for_energyplus(doc: AnyIDFDocument) -> AnyIDFDocument:
     """A copy of *doc* with the pre-flight outputs ``run_simulation`` adds; *doc* is not changed."""
     sim_doc = doc.copy()
     _ensure_sqlite_output(sim_doc)
@@ -211,13 +223,13 @@ def prepare_for_energyplus(doc: IDFDocument[Literal[True]]) -> IDFDocument[Liter
     return sim_doc
 
 
-def _text_hash(sim_doc: IDFDocument[Literal[True]]) -> str:
+def _text_hash(sim_doc: AnyIDFDocument) -> str:
     from idfkit import write_idf
 
     return hashlib.sha256(write_idf(sim_doc).encode("utf-8")).hexdigest()
 
 
-def model_text_hash(doc: IDFDocument[Literal[True]]) -> str:
+def model_text_hash(doc: AnyIDFDocument) -> str:
     """SHA-256 of the IDF text ``run_simulation`` would write for EnergyPlus from *doc* as it is now.
 
     This is the session's ``simulation_model_hash`` (data-model "Session state"): the text of the
@@ -621,7 +633,7 @@ def _build_qa_flags(
     return flags
 
 
-def _unmet_zones(doc: IDFDocument[Any] | None, rows: list[UnmetHoursRow]) -> list[ObjectKey]:
+def _unmet_zones(doc: AnyIDFDocument | None, rows: list[UnmetHoursRow]) -> list[ObjectKey]:
     """Zones with unmet hours, worst first, in the model's spelling; rows naming no model zone are left out."""
     if doc is None or "Zone" not in doc:
         return []
@@ -719,7 +731,7 @@ def list_output_variables(
     limit = min(limit, 200)
 
     variables = result.variables
-    if variables is not None and (variables.variables or variables.meters):
+    if variables.variables or variables.meters:
         from idfkit.simulation.parsers.rdd import OutputVariable
 
         all_items = variables.search(search) if search else [*variables.variables, *variables.meters]
@@ -1016,15 +1028,7 @@ def view_simulation_report() -> SimulationReportResult:
     name="report_viewer",
     title="Simulation Report Viewer",
     description="Interactive browser for EnergyPlus tabular simulation reports.",
-    meta={
-        "ui": app_config_to_meta_dict(
-            AppConfig(
-                csp=ResourceCSP(resourceDomains=["https://unpkg.com"]),
-                domain="report-viewer.idfkit.com",
-                prefersBorder=False,
-            )
-        )
-    },
+    meta=app_resource_meta(resource_domains=["https://unpkg.com"], subdomain="report-viewer"),
 )
 def report_viewer_html() -> str:
     """Return the self-contained report viewer HTML."""

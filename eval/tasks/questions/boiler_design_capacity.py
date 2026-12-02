@@ -27,26 +27,26 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 TOLERANCE = 0.05
 
 
-def _loop(doc: IDFDocument) -> str:
+def _loop(doc: AnyIDFDocument) -> str:
     loops = loops_with_supply(doc, is_boiler)
     if not loops:
         raise ValueError("no plant loop with a hot-water boiler")
     return loops[0]
 
 
-def _boilers(doc: IDFDocument) -> list[str]:
+def _boilers(doc: AnyIDFDocument) -> list[str]:
     side = plant_side(doc, _loop(doc), "supply")
     entries = side_component_types(doc, side) if side is not None else []
     return [e.name for e in entries if is_boiler(e.object_type)]
 
 
-def _kilowatts(doc: IDFDocument, facts: SizingFacts) -> float:
+def _kilowatts(doc: AnyIDFDocument, facts: SizingFacts) -> float:
     boilers = _boilers(doc)
     missing = [b for b in boilers if b.casefold() not in facts.plant_capacities]
     if not boilers or missing:
@@ -54,15 +54,15 @@ def _kilowatts(doc: IDFDocument, facts: SizingFacts) -> float:
     return sum(facts.plant_capacities[b.casefold()] for b in boilers) / 1000.0
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"plant_loop": _loop(doc)}
 
 
-def answer_key(doc: IDFDocument) -> str:
+def answer_key(doc: AnyIDFDocument) -> str:
     return f"{_kilowatts(doc, design_day_sizing(doc)):.1f}"
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     if answer is None:
         return False
     key = _kilowatts(doc, sizing_facts(doc, result))

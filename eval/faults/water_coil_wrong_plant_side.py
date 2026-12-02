@@ -34,7 +34,8 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument, IDFObject
+    from idfkit import IDFObject
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 
@@ -42,7 +43,7 @@ def _without(obj: IDFObject, wrapper: str, key: str, name: str) -> list[dict[str
     return [i for i in items(obj, wrapper) if not same(str(i.get(key) or ""), name)]
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for coil_type in WATER_COILS:
         for coil in sorted_objects(doc, coil_type):
             located = side_of_component(doc, coil_type, coil.name)
@@ -78,7 +79,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no water coil on a demand branch of a plant loop with supply-side connectors")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     located = side_of_component(doc, d["coil_type"], d["coil"])
     if located is None:

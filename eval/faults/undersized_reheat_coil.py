@@ -32,7 +32,7 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 TERMINAL = "AirTerminal:SingleDuct:VAV:Reheat"
@@ -48,7 +48,7 @@ def _sized_fields(method: str) -> list[str]:
     return fields
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     for zt in zone_terminals(doc):
         coil = reheat_coil(doc, zt.terminal)
         if not same(zt.terminal.obj_type, TERMINAL) or coil is None or not same(coil.obj_type, COIL):
@@ -67,7 +67,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     raise ValueError("no VAV reheat terminal with a hot-water reheat coil")
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     if not check_result_if_given(result):
         return False
     terminal = find(doc, injected.details["terminal_type"], injected.details["terminal"])

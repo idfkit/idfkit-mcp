@@ -31,24 +31,24 @@ from eval.support import (
 )
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 NEW_CHILLER = "Added Parallel Chiller"
 
 
-def target_loop(doc: IDFDocument) -> str:
+def target_loop(doc: AnyIDFDocument) -> str:
     loops = loops_with_supply(doc, is_chiller)
     if not loops:
         raise ValueError("no plant loop with a chiller on its supply side")
     return loops[0]
 
 
-def prompt_values(doc: IDFDocument) -> dict[str, str]:
+def prompt_values(doc: AnyIDFDocument) -> dict[str, str]:
     return {"plant_loop": target_loop(doc), "new_chiller": NEW_CHILLER}
 
 
-def goal_met(doc: IDFDocument) -> bool:
+def goal_met(doc: AnyIDFDocument) -> bool:
     side = plant_side(doc, target_loop(doc), "supply")
     if side is None:
         return False
@@ -73,7 +73,7 @@ def goal_met(doc: IDFDocument) -> bool:
     return any(b != new_branch and b in outlets for b in other_branches)
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, answer: str | None) -> bool:
     return authoring_succeeded(doc, result, goal_met=goal_met(doc))
 
 

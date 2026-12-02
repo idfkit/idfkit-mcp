@@ -18,13 +18,13 @@ from eval.model import FaultType, InjectedFault, ObjectKey
 from eval.support import air_slot_connected, air_slots, all_names, ensure, key_of, mentions, misspell, prompts_template
 
 if TYPE_CHECKING:
-    from idfkit import IDFDocument
+    from idfkit.document import AnyIDFDocument
     from idfkit.simulation.result import SimulationResult
 
 FIELD = "air_outlet_node_name"
 
 
-def inject(doc: IDFDocument) -> InjectedFault:
+def inject(doc: AnyIDFDocument) -> InjectedFault:
     slots = [s for s in air_slots(doc) if s.has_next]
     ensure(bool(slots), "no air loop component followed by another component on its branch")
     slot = slots[0]
@@ -46,7 +46,7 @@ def inject(doc: IDFDocument) -> InjectedFault:
     )
 
 
-def verify(doc: IDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
+def verify(doc: AnyIDFDocument, result: SimulationResult | None, injected: InjectedFault) -> bool:
     d = injected.details
     if not air_slot_connected(doc, d["loop"], d["branch"], d["object_type"], d["object_name"]):
         return False
