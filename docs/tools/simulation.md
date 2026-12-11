@@ -40,7 +40,7 @@ Parameters:
 - `variable_name` (required): output variable name (e.g. `"Zone Mean Air Temperature"`)
 - `key_value`: zone or surface name, `"*"` for environment-level variables (default `"*"`)
 - `frequency`: reporting frequency filter (`"Timestep"`, `"Hourly"`, `"Daily"`, `"Monthly"`, `"RunPeriod"`, `"Annual"`)
-- `environment`: filter by environment type (`"sizing"` or `"annual"`)
+- `environment`: environments to read: `"sizing"` (design days), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the design days otherwise
 - `limit`: maximum data points to return (default `24`)
 
 Requires `Output:SQLite` in the model. Returns a descriptive error if the SQL file is missing or the query fails.
@@ -73,7 +73,7 @@ Parameters:
 - `variable_name` (required): output variable name (e.g. `"Zone Mean Air Temperature"`)
 - `key_value`: zone or surface name, `"*"` for environment-level variables (default `"*"`)
 - `frequency`: reporting frequency filter
-- `environment`: filter by environment type (`"sizing"` or `"annual"`)
+- `environment`: environments to read: `"sizing"` (design days), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the design days otherwise
 - `output_path`: output CSV file path (defaults to a file in the simulation output directory). Must resolve within an allowed output directory (see `IDFKIT_MCP_OUTPUT_DIRS`)
 
 ## `analyze_peak_loads`

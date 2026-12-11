@@ -42,6 +42,7 @@ from idfkit_mcp.tools._billing import BillingProbe, build_billing_meta
 if TYPE_CHECKING:
     # The object classes exist only in idfkit's stubs.
     from idfkit.document import AnyOutputTableSummaryReportsReportsItem
+    from idfkit.simulation.parsers.sql import TabularRow as SQLTabularRow
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,13 @@ _EXPORT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentH
 
 # Valid EnergyPlus reporting frequencies for time series queries.
 ReportingFrequency = Literal["Timestep", "Hourly", "Daily", "Monthly", "RunPeriod", "Annual"]
+
+# Simulation environments a time series query reads: design days, weather-file run periods, or both.
+SimulationEnvironment = Literal["sizing", "annual", "all"]
+_ENVIRONMENT_DESCRIPTION = (
+    'Environments to read: "sizing" (design days), "annual" (run periods) or "all" (both, in run order). '
+    "Default: run periods when the variable has data there, design days otherwise."
+)
 
 
 def _open_sql_result(result: Any) -> Any:
@@ -380,11 +388,11 @@ _WARNING_CATEGORIES: list[tuple[str, list[str]]] = [
 ]
 
 
-def _try_float(s: str) -> float | None:
-    """Parse a string to float, returning None on failure."""
+def _try_float(row: SQLTabularRow) -> float | None:
+    """Return a tabular cell as a float, or None for a non-numeric cell."""
     try:
-        return float(s)
-    except (ValueError, TypeError):
+        return row.as_float()
+    except ValueError:
         return None
 
 
@@ -410,7 +418,7 @@ def _query_unmet_hours(sql: Any) -> tuple[list[UnmetHoursRow], float, float]:
     rows = sql.get_tabular_data(report_name=_SYSTEM_SUMMARY, table_name="Time Setpoint Not Met")
     zone_data: dict[str, dict[str, float]] = defaultdict(dict)
     for row in rows:
-        val = _try_float(row.value)
+        val = _try_float(row)
         if val is None or row.row_name.lower() in ("facility", "total"):
             continue
         zone_data[row.row_name][row.column_name] = val
@@ -440,7 +448,7 @@ def _query_end_uses(sql: Any) -> list[EndUseRow]:
     for row in rows:
         if row.row_name.lower() in _SKIP_ROWS:
             continue
-        val = _try_float(row.value)
+        val = _try_float(row)
         if val is not None and val > 0:
             pivot[row.row_name][row.column_name] = val
 
@@ -654,7 +662,7 @@ def query_timeseries(
     variable_name: Annotated[str, Field(description="Variable name.")],
     key_value: Annotated[str, Field(description='Zone/surface or "*".')] = "*",
     frequency: Annotated[ReportingFrequency | None, Field(description="Reporting frequency.")] = None,
-    environment: Annotated[Literal["sizing", "annual"] | None, Field(description="Environment filter.")] = None,
+    environment: Annotated[SimulationEnvironment | None, Field(description=_ENVIRONMENT_DESCRIPTION)] = None,
     limit: Annotated[int, Field(description="Max data points.")] = 24,
 ) -> QueryTimeseriesResult:
     """Query time series data from simulation SQL output."""
@@ -863,8 +871,8 @@ def build_simulation_report() -> SimulationReportResult:
 
     building = "Unknown"
     doc = state.document
-    if doc is not None and "Building" in doc:
-        bldg = doc["Building"].first()
+    if doc is not None:
+        bldg = doc.building.first()
         if bldg is not None:
             building = bldg.name or "Unknown"
 
@@ -921,7 +929,7 @@ def export_timeseries(
     variable_name: Annotated[str, Field(description="Variable name.")],
     key_value: Annotated[str, Field(description='Zone/surface or "*".')] = "*",
     frequency: Annotated[ReportingFrequency | None, Field(description="Reporting frequency.")] = None,
-    environment: Annotated[Literal["sizing", "annual"] | None, Field(description="Environment filter.")] = None,
+    environment: Annotated[SimulationEnvironment | None, Field(description=_ENVIRONMENT_DESCRIPTION)] = None,
     output_path: Annotated[str | None, Field(description="CSV path (default: output dir).")] = None,
 ) -> ExportTimeseriesResult:
     """Export time series to CSV."""

@@ -329,6 +329,37 @@ class TestQueryTimeseries:
         assert result["key_value"] is None
         assert result["returned"] == 1
 
+    async def test_environment_all_reaches_idfkit(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``environment="all"`` asks idfkit for the design days and the run periods together."""
+        fake_ts = SimpleNamespace(
+            variable_name="Site Outdoor Air Drybulb Temperature",
+            key_value="Environment",
+            units="C",
+            frequency="Hourly",
+            timestamps=[datetime(2013, 1, 1, 1, 0, 0)],
+            values=[-5.0],
+        )
+        received: dict[str, object] = {}
+
+        def fake_get_timeseries(*_args: object, **kwargs: object) -> SimpleNamespace:
+            received.update(kwargs)
+            return fake_ts
+
+        monkeypatch.setattr("idfkit.simulation.parsers.sql.SQLResult.get_timeseries", fake_get_timeseries)
+
+        await call_tool(
+            client,
+            "query_timeseries",
+            {"variable_name": "Site Outdoor Air Drybulb Temperature", "environment": "all"},
+        )
+
+        assert received["environment"] == "all"
+
 
 class TestExportTimeseries:
     async def test_no_simulation(self, client: object) -> None:

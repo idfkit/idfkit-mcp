@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `query_timeseries` and `export_timeseries` accept `environment="all"`, which reads the design
+  days and the run periods together, in run order. The parameter's description now states the
+  default: run periods when the variable has data there, design days otherwise.
+
+### Changed
+
+- The server requires idfkit 1.3.0, the final release of the 1.3.0rc2 it previously pinned. Its
+  one change in behaviour reaches `view_schedules`: schedule values now match EnergyPlus's
+  `Schedule Value` exactly, so interpolated schedules and `Schedule:File` display slightly
+  different values. ([#102](https://github.com/idfkit/idfkit-mcp/pull/102))
+- The results summary parses tabular cells with idfkit's `TabularRow.as_float()`, and the report
+  viewer reads the building name through the `doc.building` accessor. Tool output is unchanged.
+
 ## [0.12.1] - 2026-11-21
 
 ### Changed
