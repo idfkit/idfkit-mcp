@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from fastmcp.exceptions import ToolError
+from idfkit.simulation.parsers.sql import TabularRow as SQLTabularRow
 from idfkit.simulation.result import SimulationResult
 from idfkit.versions import ENERGYPLUS_VERSIONS
 
@@ -329,6 +330,129 @@ class TestQueryTimeseries:
         assert result["key_value"] is None
         assert result["returned"] == 1
 
+    async def test_environment_all_labels_each_point(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``environment="all"`` reads each environment separately and labels its points."""
+        calls = _patch_environment_series(monkeypatch)
+
+        result = await call_tool(
+            client,
+            "query_timeseries",
+            {"variable_name": "Site Outdoor Air Drybulb Temperature", "environment": "all", "limit": 2},
+        )
+
+        assert calls == ["sizing", "annual"]
+        # The design day and the run period share a timestamp; only the label tells them apart.
+        assert result["data"] == [
+            {"timestamp": "2013-07-21T01:00:00", "value": 30.0, "environment": "sizing"},
+            {"timestamp": "2013-07-21T02:00:00", "value": 29.0, "environment": "sizing"},
+            {"timestamp": "2013-07-21T01:00:00", "value": 21.0, "environment": "annual"},
+            {"timestamp": "2013-07-21T02:00:00", "value": 20.0, "environment": "annual"},
+        ]
+        assert result["total_points"] == 6
+        assert result["returned"] == 4
+
+    async def test_environment_all_skips_an_environment_without_data(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _patch_environment_series(monkeypatch, missing={"sizing"})
+
+        result = await call_tool(
+            client,
+            "query_timeseries",
+            {"variable_name": "Site Outdoor Air Drybulb Temperature", "environment": "all"},
+        )
+
+        assert {row["environment"] for row in result["data"]} == {"annual"}
+        assert result["total_points"] == 3
+
+    async def test_environment_all_without_any_data_raises(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls = _patch_environment_series(monkeypatch, missing={"sizing", "annual", "all"})
+
+        with pytest.raises(ToolError, match="no data for all"):
+            await call_tool(
+                client,
+                "query_timeseries",
+                {"variable_name": "Site Outdoor Air Drybulb Temperature", "environment": "all"},
+            )
+        assert calls == ["sizing", "annual", "all"]
+
+    async def test_other_environments_stay_unlabelled(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls = _patch_environment_series(monkeypatch)
+
+        result = await call_tool(
+            client,
+            "query_timeseries",
+            {"variable_name": "Site Outdoor Air Drybulb Temperature", "environment": "annual"},
+        )
+
+        assert calls == ["annual"]
+        assert all("environment" not in row or row["environment"] is None for row in result["data"])
+
+
+class TestTryFloat:
+    """Tabular cells are parsed through idfkit's ``TabularRow.as_float``."""
+
+    @staticmethod
+    def _row(value: str) -> SQLTabularRow:
+        return SQLTabularRow("R", "Entire Facility", "End Uses", "Heating", "Electricity", "GJ", value)
+
+    def test_numeric_cell(self) -> None:
+        from idfkit_mcp.tools.simulation import _try_float  # pyright: ignore[reportPrivateUsage]
+
+        assert _try_float(self._row("12.50")) == 12.5
+
+    @pytest.mark.parametrize("value", ["", "ZONE ONE", "01-JAN-00:00"])
+    def test_non_numeric_cell_is_none(self, value: str) -> None:
+        from idfkit_mcp.tools.simulation import _try_float  # pyright: ignore[reportPrivateUsage]
+
+        assert _try_float(self._row(value)) is None
+
+
+class TestBuildSimulationReport:
+    """The report viewer reads the building name from the loaded model."""
+
+    def test_building_name_from_model(
+        self,
+        state_with_model: ServerState,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from idfkit_mcp.tools import simulation
+
+        monkeypatch.setattr(simulation, "_collect_tabular_sections", lambda _sql: ([], 0))
+        building = state_with_model.require_model().building.first()
+        assert building is not None
+        building.name = "Head Office"
+
+        assert simulation.build_simulation_report().building_name == "Head Office"
+
+    def test_building_name_without_model(
+        self, state_with_sql_only_simulation: ServerState, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from idfkit_mcp.tools import simulation
+
+        monkeypatch.setattr(simulation, "_collect_tabular_sections", lambda _sql: ([], 0))
+
+        assert simulation.build_simulation_report().building_name == "Unknown"
+
 
 class TestExportTimeseries:
     async def test_no_simulation(self, client: object) -> None:
@@ -369,6 +493,66 @@ class TestExportTimeseries:
         assert result["key_value"] is None
         assert result["rows"] == 1
         assert (tmp_path / "district_cooling.csv").exists()
+
+    async def test_environment_all_writes_an_environment_column(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        _patch_environment_series(monkeypatch)
+        monkeypatch.chdir(tmp_path)
+
+        result = await call_tool(
+            client,
+            "export_timeseries",
+            {
+                "variable_name": "Site Outdoor Air Drybulb Temperature",
+                "environment": "all",
+                "output_path": "drybulb.csv",
+            },
+        )
+
+        lines = (tmp_path / "drybulb.csv").read_text().splitlines()
+        assert lines[0] == "environment,timestamp,Site Outdoor Air Drybulb Temperature [C]"
+        assert lines[1] == "sizing,2013-07-21T01:00:00,30.0"
+        assert lines[4] == "annual,2013-07-21T01:00:00,21.0"
+        assert result["rows"] == 6
+
+    async def test_default_path_differs_per_key(
+        self,
+        client: object,
+        state_with_sql_only_simulation: ServerState,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Exporting one variable for two zones writes two files, not one overwritten file."""
+
+        def fake_get_timeseries(*_args: object, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                variable_name="Zone Mean Air Temperature",
+                key_value=kwargs["key_value"],
+                units="C",
+                frequency="Hourly",
+                timestamps=[datetime(2013, 1, 1, 1, 0, 0)],
+                values=[21.0],
+            )
+
+        monkeypatch.setattr("idfkit.simulation.parsers.sql.SQLResult.get_timeseries", fake_get_timeseries)
+
+        first = await call_tool(
+            client, "export_timeseries", {"variable_name": "Zone Mean Air Temperature", "key_value": "OFFICE"}
+        )
+        second = await call_tool(
+            client, "export_timeseries", {"variable_name": "Zone Mean Air Temperature", "key_value": "CORRIDOR"}
+        )
+        default = await call_tool(client, "export_timeseries", {"variable_name": "Zone Mean Air Temperature"})
+
+        assert Path(first["path"]).name == "timeseries_zone_mean_air_temperature_office.csv"
+        assert Path(second["path"]).name == "timeseries_zone_mean_air_temperature_corridor.csv"
+        assert Path(default["path"]).name == "timeseries_zone_mean_air_temperature.csv"
+        assert Path(first["path"]).exists()
+        assert Path(second["path"]).exists()
 
     async def test_export_rejects_path_outside_cwd(
         self,
@@ -535,3 +719,33 @@ class TestEnsureSummaryReports:
         obj = doc["Output:Table:SummaryReports"].first()
         # Nothing appended beyond what's already there
         assert len(obj.reports) == len(_REQUIRED_SUMMARY_REPORTS)
+
+
+def _patch_environment_series(monkeypatch: pytest.MonkeyPatch, missing: set[str] | None = None) -> list[object]:
+    """Patch ``get_timeseries`` to return one series per environment, recording each call's environment.
+
+    The sizing and annual series share their first timestamps, as a summer design day and the run
+    period do. An environment listed in ``missing`` raises ``ResultLookupError`` as idfkit does.
+    """
+    from idfkit.exceptions import ResultLookupError
+
+    hours = [datetime(2013, 7, 21, h, 0, 0) for h in (1, 2, 3)]
+    values = {"sizing": [30.0, 29.0, 28.0], "annual": [21.0, 20.0, 19.0]}
+    calls: list[object] = []
+
+    def fake_get_timeseries(*_args: object, **kwargs: object) -> SimpleNamespace:
+        environment = kwargs.get("environment")
+        calls.append(environment)
+        if missing and environment in missing:
+            raise ResultLookupError(f"no data for {environment}")
+        return SimpleNamespace(
+            variable_name="Site Outdoor Air Drybulb Temperature",
+            key_value="Environment",
+            units="C",
+            frequency="Hourly",
+            timestamps=hours,
+            values=values.get(str(environment), values["annual"]),
+        )
+
+    monkeypatch.setattr("idfkit.simulation.parsers.sql.SQLResult.get_timeseries", fake_get_timeseries)
+    return calls
