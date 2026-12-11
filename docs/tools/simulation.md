@@ -40,8 +40,10 @@ Parameters:
 - `variable_name` (required): output variable name (e.g. `"Zone Mean Air Temperature"`)
 - `key_value`: zone or surface name, `"*"` for environment-level variables (default `"*"`)
 - `frequency`: reporting frequency filter (`"Timestep"`, `"Hourly"`, `"Daily"`, `"Monthly"`, `"RunPeriod"`, `"Annual"`)
-- `environment`: environments to read: `"sizing"` (design days), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the design days otherwise
-- `limit`: maximum data points to return (default `24`)
+- `environment`: environments to read: `"sizing"` (design days and other sizing periods), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise
+- `limit`: maximum data points to return (default `24`); with `environment="all"`, the maximum per environment
+
+With `environment="all"`, each point carries an `environment` field, `"sizing"` or `"annual"`, and the sizing points come first. The label is needed because a design day can share its timestamps with the run period.
 
 Requires `Output:SQLite` in the model. Returns a descriptive error if the SQL file is missing or the query fails.
 
@@ -73,8 +75,10 @@ Parameters:
 - `variable_name` (required): output variable name (e.g. `"Zone Mean Air Temperature"`)
 - `key_value`: zone or surface name, `"*"` for environment-level variables (default `"*"`)
 - `frequency`: reporting frequency filter
-- `environment`: environments to read: `"sizing"` (design days), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the design days otherwise
-- `output_path`: output CSV file path (defaults to a file in the simulation output directory). Must resolve within an allowed output directory (see `IDFKIT_MCP_OUTPUT_DIRS`)
+- `environment`: environments to read: `"sizing"` (design days and other sizing periods), `"annual"` (run periods) or `"all"` (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise
+- `output_path`: output CSV file path (defaults to a file in the simulation output directory, named after the variable and any key, frequency and environment given). Must resolve within an allowed output directory (see `IDFKIT_MCP_OUTPUT_DIRS`)
+
+With `environment="all"`, the CSV starts with an `environment` column, `sizing` or `annual`, so that rows with the same timestamp can be told apart.
 
 ## `analyze_peak_loads`
 

@@ -9,18 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `query_timeseries` and `export_timeseries` accept `environment="all"`, which reads the design
-  days and the run periods together, in run order. The parameter's description now states the
-  default: run periods when the variable has data there, design days otherwise.
+- `query_timeseries` and `export_timeseries` accept `environment="all"`, which reads the sizing
+  periods and the run periods together, in run order. Each point is labelled with the environment
+  it belongs to, `sizing` or `annual`: an `environment` field on every row of `query_timeseries`,
+  and a leading `environment` column in the CSV. A design day can share its timestamps with the
+  run period, so the label is the only way to tell the two apart. For `query_timeseries`, `limit`
+  applies to each environment, so the run-period points are not crowded out by the sizing points.
+  The parameter's description now also states the default: run periods when the variable has data
+  there, sizing periods otherwise.
 
 ### Changed
 
 - The server requires idfkit 1.3.0, the final release of the 1.3.0rc2 it previously pinned. Its
-  one change in behaviour reaches `view_schedules`: schedule values now match EnergyPlus's
+  changes in behaviour reach `view_schedules`: schedule values now match EnergyPlus's
   `Schedule Value` exactly, so interpolated schedules and `Schedule:File` display slightly
-  different values. ([#102](https://github.com/idfkit/idfkit-mcp/pull/102))
+  different values, and a holiday or custom day that a schedule gives no entry of its own takes
+  the `AllOtherDays` value rather than its weekday's, as in EnergyPlus.
+  ([#102](https://github.com/idfkit/idfkit-mcp/pull/102))
 - The results summary parses tabular cells with idfkit's `TabularRow.as_float()`, and the report
   viewer reads the building name through the `doc.building` accessor. Tool output is unchanged.
+
+### Fixed
+
+- `export_timeseries` without `output_path` names its file after the key, frequency and
+  environment given, as well as the variable. Exporting the same variable for a second zone no
+  longer overwrites the file of the first.
 
 ## [0.12.1] - 2026-11-21
 
