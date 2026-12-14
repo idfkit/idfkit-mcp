@@ -14,6 +14,7 @@ from fastmcp.resources.function_resource import resource
 from fastmcp.tools import tool
 from fastmcp.tools.base import ToolResult
 from idfkit.document import AnyIDFDocument
+from idfkit.simulation.parsers.sql import Environment as SimulationEnvironment
 from idfkit.versioned import as_version
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -43,6 +44,9 @@ if TYPE_CHECKING:
     # The object classes exist only in idfkit's stubs.
     from idfkit.document import AnyOutputTableSummaryReportsReportsItem
 
+    # Imported for annotations only; renamed to avoid the TabularRow response model above.
+    from idfkit.simulation.parsers.sql import TabularRow as SQLTabularRow
+
 logger = logging.getLogger(__name__)
 
 _READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -51,6 +55,60 @@ _EXPORT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentH
 
 # Valid EnergyPlus reporting frequencies for time series queries.
 ReportingFrequency = Literal["Timestep", "Hourly", "Daily", "Monthly", "RunPeriod", "Annual"]
+
+# The environments a time series query reads (SimulationEnvironment) are idfkit's own Literal, so the
+# tool schema accepts exactly what SQLResult.get_timeseries accepts at the pinned level.
+_ENVIRONMENT_DESCRIPTION = (
+    'Environments to read: "sizing" (design days and other sizing periods), "annual" (run periods) '
+    'or "all" (both, in run order, each point labelled with its environment). '
+    "Default: run periods when the variable has data there, sizing periods otherwise."
+)
+
+
+def _read_series(
+    result: Any,
+    variable_name: str,
+    key_value: str,
+    frequency: str | None,
+    environment: SimulationEnvironment | None,
+) -> list[tuple[Literal["sizing", "annual"] | None, Any]]:
+    """Read a time series as segments of ``(environment label, TimeSeriesResult)`` in run order.
+
+    For ``environment="all"`` the sizing periods and the run periods are read separately, so each
+    point can be labelled: their timestamps may coincide (a design day on a date the run period also
+    covers). An environment with no data for the variable is left out; when neither has data, the
+    error idfkit raises for the combined lookup is raised. Any other choice yields one unlabelled segment.
+    """
+    from idfkit.exceptions import ResultLookupError
+
+    try:
+        with _open_sql_result(result) as sql:
+            if environment != "all":
+                ts = sql.get_timeseries(
+                    variable_name=variable_name, key_value=key_value, frequency=frequency, environment=environment
+                )
+                return [(None, ts)]
+            segments: list[tuple[Literal["sizing", "annual"] | None, Any]] = []
+            for label in ("sizing", "annual"):
+                try:
+                    ts = sql.get_timeseries(
+                        variable_name=variable_name, key_value=key_value, frequency=frequency, environment=label
+                    )
+                except ResultLookupError:
+                    continue
+                segments.append((label, ts))
+            if not segments:
+                # Neither environment has data: let idfkit explain why for the combined lookup.
+                sql.get_timeseries(
+                    variable_name=variable_name, key_value=key_value, frequency=frequency, environment="all"
+                )
+            return segments
+    except OperationalError as e:
+        raise ToolError(
+            f"SQL query failed: {e}. "
+            "The simulation may not have completed successfully, or Output:SQLite was not configured in the model. "
+            "Check run_simulation results for errors."
+        ) from e
 
 
 def _open_sql_result(result: Any) -> Any:
@@ -380,11 +438,11 @@ _WARNING_CATEGORIES: list[tuple[str, list[str]]] = [
 ]
 
 
-def _try_float(s: str) -> float | None:
-    """Parse a string to float, returning None on failure."""
+def _try_float(row: SQLTabularRow) -> float | None:
+    """Return a tabular cell as a float, or None for a non-numeric cell."""
     try:
-        return float(s)
-    except (ValueError, TypeError):
+        return row.as_float()
+    except ValueError:
         return None
 
 
@@ -410,7 +468,7 @@ def _query_unmet_hours(sql: Any) -> tuple[list[UnmetHoursRow], float, float]:
     rows = sql.get_tabular_data(report_name=_SYSTEM_SUMMARY, table_name="Time Setpoint Not Met")
     zone_data: dict[str, dict[str, float]] = defaultdict(dict)
     for row in rows:
-        val = _try_float(row.value)
+        val = _try_float(row)
         if val is None or row.row_name.lower() in ("facility", "total"):
             continue
         zone_data[row.row_name][row.column_name] = val
@@ -440,7 +498,7 @@ def _query_end_uses(sql: Any) -> list[EndUseRow]:
     for row in rows:
         if row.row_name.lower() in _SKIP_ROWS:
             continue
-        val = _try_float(row.value)
+        val = _try_float(row)
         if val is not None and val > 0:
             pivot[row.row_name][row.column_name] = val
 
@@ -654,40 +712,39 @@ def query_timeseries(
     variable_name: Annotated[str, Field(description="Variable name.")],
     key_value: Annotated[str, Field(description='Zone/surface or "*".')] = "*",
     frequency: Annotated[ReportingFrequency | None, Field(description="Reporting frequency.")] = None,
-    environment: Annotated[Literal["sizing", "annual"] | None, Field(description="Environment filter.")] = None,
-    limit: Annotated[int, Field(description="Max data points.")] = 24,
+    environment: Annotated[SimulationEnvironment | None, Field(description=_ENVIRONMENT_DESCRIPTION)] = None,
+    limit: Annotated[int, Field(description='Max data points (per environment with environment="all").')] = 24,
 ) -> QueryTimeseriesResult:
-    """Query time series data from simulation SQL output."""
+    """Query time series data from simulation SQL output.
+
+    With ``environment="all"`` each point carries an ``environment`` label ("sizing" or
+    "annual"), sizing points come first, and ``limit`` applies to each environment.
+    """
     limit = min(limit, 500)
 
     state = get_state()
     result = state.require_simulation_result()
 
-    try:
-        with _open_sql_result(result) as sql:
-            ts = sql.get_timeseries(
-                variable_name=variable_name,
-                key_value=key_value,
-                frequency=frequency,
-                environment=environment,
-            )
-    except OperationalError as e:
-        raise ToolError(
-            f"SQL query failed: {e}. "
-            "The simulation may not have completed successfully, or Output:SQLite was not configured in the model. "
-            "Check run_simulation results for errors."
-        ) from e
+    segments = _read_series(result, variable_name, key_value, frequency, environment)
+    ts = segments[0][1]
 
-    rows = [
-        {"timestamp": ts.timestamps[i].isoformat(), "value": ts.values[i]} for i in range(min(limit, len(ts.values)))
-    ]
+    rows: list[dict[str, object]] = []
+    total_points = 0
+    for label, seg in segments:
+        total_points += len(seg.values)
+        for i in range(min(limit, len(seg.values))):
+            row: dict[str, object] = {"timestamp": seg.timestamps[i].isoformat(), "value": seg.values[i]}
+            if label is not None:
+                row["environment"] = label
+            rows.append(row)
 
     logger.debug(
-        "query_timeseries: %s key=%s freq=%s total=%d returned=%d",
+        "query_timeseries: %s key=%s freq=%s env=%s total=%d returned=%d",
         variable_name,
         key_value,
         frequency,
-        len(ts.values),
+        environment,
+        total_points,
         len(rows),
     )
     return QueryTimeseriesResult.model_validate({
@@ -695,7 +752,7 @@ def query_timeseries(
         "key_value": ts.key_value,
         "units": ts.units,
         "frequency": ts.frequency,
-        "total_points": len(ts.values),
+        "total_points": total_points,
         "returned": len(rows),
         "data": rows,
     })
@@ -863,8 +920,8 @@ def build_simulation_report() -> SimulationReportResult:
 
     building = "Unknown"
     doc = state.document
-    if doc is not None and "Building" in doc:
-        bldg = doc["Building"].first()
+    if doc is not None:
+        bldg = doc.building.first()
         if bldg is not None:
             building = bldg.name or "Unknown"
 
@@ -921,7 +978,7 @@ def export_timeseries(
     variable_name: Annotated[str, Field(description="Variable name.")],
     key_value: Annotated[str, Field(description='Zone/surface or "*".')] = "*",
     frequency: Annotated[ReportingFrequency | None, Field(description="Reporting frequency.")] = None,
-    environment: Annotated[Literal["sizing", "annual"] | None, Field(description="Environment filter.")] = None,
+    environment: Annotated[SimulationEnvironment | None, Field(description=_ENVIRONMENT_DESCRIPTION)] = None,
     output_path: Annotated[str | None, Field(description="CSV path (default: output dir).")] = None,
 ) -> ExportTimeseriesResult:
     """Export time series to CSV."""
@@ -938,39 +995,43 @@ def export_timeseries(
     state = get_state()
     result = state.require_simulation_result()
 
-    try:
-        with _open_sql_result(result) as sql:
-            ts = sql.get_timeseries(
-                variable_name=variable_name,
-                key_value=key_value,
-                frequency=frequency,
-                environment=environment,
-            )
-    except OperationalError as e:
-        raise ToolError(
-            f"SQL query failed: {e}. "
-            "The simulation may not have completed successfully, or Output:SQLite was not configured in the model. "
-            "Check run_simulation results for errors."
-        ) from e
+    segments = _read_series(result, variable_name, key_value, frequency, environment)
+    ts = segments[0][1]
+    labelled = environment == "all"
 
     if validated_output_path is not None:
         csv_path = validated_output_path
     else:
-        safe_name = re.sub(r"[^\w]+", "_", variable_name).strip("_").lower()
+        # Name the file after every selector the caller set, so that exporting the same variable
+        # for another key, frequency or environment does not overwrite an earlier export.
+        name_parts = [variable_name]
+        if key_value != "*":
+            name_parts.append(key_value)
+        if frequency is not None:
+            name_parts.append(frequency)
+        if environment is not None:
+            name_parts.append(environment)
+        safe_name = re.sub(r"[^\w]+", "_", "_".join(name_parts)).strip("_").lower()
         csv_path = result.run_dir / f"timeseries_{safe_name}.csv"
 
     with csv_path.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["timestamp", ts.variable_name + f" [{ts.units}]"])
-        for i in range(len(ts.values)):
-            writer.writerow([ts.timestamps[i].isoformat(), ts.values[i]])
+        value_header = ts.variable_name + f" [{ts.units}]"
+        # With environment="all", an environment column tells sizing rows from run-period rows.
+        writer.writerow(["environment", "timestamp", value_header] if labelled else ["timestamp", value_header])
+        row_count = 0
+        for label, seg in segments:
+            for i in range(len(seg.values)):
+                cells = [seg.timestamps[i].isoformat(), seg.values[i]]
+                writer.writerow([label, *cells] if labelled else cells)
+            row_count += len(seg.values)
 
-    logger.info("Exported timeseries %r to %s (%d rows)", variable_name, csv_path, len(ts.values))
+    logger.info("Exported timeseries %r to %s (%d rows)", variable_name, csv_path, row_count)
     return ExportTimeseriesResult(
         path=str(csv_path),
         variable_name=ts.variable_name,
         key_value=ts.key_value,
         units=ts.units,
         frequency=ts.frequency,
-        rows=len(ts.values),
+        rows=row_count,
     )

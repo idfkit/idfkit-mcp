@@ -7,6 +7,8 @@ FastMCP can populate both ``content`` (text) and ``structuredContent``
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 # ---------------------------------------------------------------------------
@@ -479,6 +481,9 @@ class TimeseriesRow(BaseModel):
 
     timestamp: str
     value: float
+    # The environment the point belongs to. Set only when the query asked for environment="all",
+    # where sizing-period points precede run-period points and their timestamps may coincide.
+    environment: Literal["sizing", "annual"] | None = None
 
 
 class QueryTimeseriesResult(BaseModel):
