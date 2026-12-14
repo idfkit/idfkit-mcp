@@ -353,6 +353,8 @@ class UnmetHoursRow(BaseModel):
     zone: str
     heating_hours: float
     cooling_hours: float
+    occupied_heating_hours: float | None = None
+    occupied_cooling_hours: float | None = None
 
 
 class EndUseRow(BaseModel):
@@ -450,7 +452,13 @@ class GetResultsSummaryResult(BaseModel):
     sql_available: bool = False
     unmet_hours: list[UnmetHoursRow] | None = None
     total_unmet_heating_hours: float | None = None
+    """Facility hours with heating unmet in one or more zones; occupied hours when EnergyPlus reports them."""
     total_unmet_cooling_hours: float | None = None
+    """Facility hours with cooling unmet in one or more zones; occupied hours when EnergyPlus reports them."""
+    unmet_hours_combined_min: float | None = None
+    """Lower bound on hours with heating or cooling unmet (the larger of the two totals)."""
+    unmet_hours_combined_max: float | None = None
+    """Upper bound on hours with heating or cooling unmet (the two totals summed)."""
     end_uses: list[EndUseRow] | None = None
     classified_warnings: list[ClassifiedWarning] | None = None
     qa_flags: list[SimulationQAFlag] | None = None

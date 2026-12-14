@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Unmet hours in `idfkit://simulation/results` no longer add zones together. The totals come from
+  EnergyPlus's `Facility` row, which counts an hour once when any zone is unmet, and use occupied
+  hours, as ASHRAE 90.1 G3.1.2.3 does. The QA flags judge the 300-hour limit against the combined
+  heating-or-cooling count, which the results now bound with `unmet_hours_combined_min` and
+  `unmet_hours_combined_max`; a new `unmet_hours_may_exceed_limit` flag marks a run that only the
+  upper bound puts over 300. Per-zone rows add `occupied_heating_hours` and
+  `occupied_cooling_hours`.
+- `check_model_integrity` no longer reports a zone built from simplified surfaces (`Wall:Exterior`,
+  `Floor:Detailed`, `Roof`, ...) as having no surfaces.
+- `get_zone_properties` counts simplified surfaces, `Window`, `Door` and `GlazedDoor`, and lists
+  their constructions.
+- `idfkit://model/objects/{type}/{name}` and `idfkit://model/references/{name}` accept names that
+  contain `/`, such as `1/2IN Gypsum`.
+
+### Changed
+
+- `run_simulation` requests `EnvelopeSummary`, so envelope U-factors and SHGC can always be read
+  with `query_simulation_table`.
+- The server instructions and the `get_zone_properties` description say what the tool does not
+  return, and that `check_model_integrity` does not check HVAC topology.
+
 ## [0.12.1] - 2026-11-21
 
 ### Changed

@@ -61,11 +61,16 @@ Returns a typed summary of one zone, or all zones when `zone_name` is omitted.
 
 Highlights:
 
-- floor area, volume, and ceiling height derived from geometry when surfaces exist
-- surface counts for walls, floors, roofs, ceilings, windows, doors, and other surfaces
+- floor area, volume, and ceiling height derived from `BuildingSurface:Detailed` vertices (none for a zone built only from simplified surfaces)
+- surface counts for walls, floors, roofs, ceilings, windows, doors, and other surfaces, covering both detailed and simplified surface and fenestration objects
 - unique construction names referenced by zone surfaces
 - schedule names referenced by objects tied to that zone
 - HVAC connection names and thermostat controls associated with the zone
+
+It returns no surface areas, orientations, U-factors, window-to-wall ratios or internal loads.
+After a run, `query_simulation_table` reads those from `EnvelopeSummary` and
+`InputVerificationandResultsSummary`; loads are on `People`, `Lights` and `ElectricEquipment`
+(`list_objects(..., include_all_fields=True)`).
 
 Parameters:
 

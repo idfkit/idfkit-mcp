@@ -52,6 +52,34 @@ def _zone_geometry(
         return None, None, None
 
 
+# Simplified heat-transfer surfaces name their type in the object type instead of a surface_type
+# field. A zone built from them has no BuildingSurface:Detailed at all.
+SIMPLE_SURFACE_TYPES: dict[str, str] = {
+    "Wall:Detailed": "walls",
+    "Wall:Exterior": "walls",
+    "Wall:Adiabatic": "walls",
+    "Wall:Underground": "walls",
+    "Wall:Interzone": "walls",
+    "RoofCeiling:Detailed": "roofs",
+    "Roof": "roofs",
+    "Ceiling:Adiabatic": "ceilings",
+    "Ceiling:Interzone": "ceilings",
+    "Floor:Detailed": "floors",
+    "Floor:GroundContact": "floors",
+    "Floor:Adiabatic": "floors",
+    "Floor:Interzone": "floors",
+}
+"""Simplified surface object types, keyed to the surface_counts bucket each one fills."""
+
+_SIMPLE_WINDOWS = frozenset({"Window", "GlazedDoor", "Window:Interzone", "GlazedDoor:Interzone"})
+_SIMPLE_DOORS = frozenset({"Door", "Door:Interzone"})
+
+
+def _zone_simple_surfaces(refs: set[IDFObject]) -> list[IDFObject]:
+    """The zone's simplified heat-transfer surfaces (Wall:Exterior, Floor:Detailed, Roof, ...)."""
+    return sorted((obj for obj in refs if obj.obj_type in SIMPLE_SURFACE_TYPES), key=lambda o: o.name)
+
+
 def _zone_surfaces(doc: AnyIDFDocument, refs: set[IDFObject]) -> list[AnyBuildingSurfaceDetailed]:
     """The zone's BuildingSurface:Detailed objects, typed as every EnergyPlus release declares them."""
     collection = doc["BuildingSurface:Detailed"]
@@ -65,7 +93,7 @@ def _zone_surfaces(doc: AnyIDFDocument, refs: set[IDFObject]) -> list[AnyBuildin
     return surfaces
 
 
-def _surface_counts(surfaces: list[AnyBuildingSurfaceDetailed]) -> SurfaceTypeCounts:
+def _surface_counts(surfaces: list[AnyBuildingSurfaceDetailed], simple: list[IDFObject]) -> SurfaceTypeCounts:
     """Count a zone's surfaces by type; one with no surface type counts as other."""
     counts = SurfaceTypeCounts()
     for surface in surfaces:
@@ -73,15 +101,27 @@ def _surface_counts(surfaces: list[AnyBuildingSurfaceDetailed]) -> SurfaceTypeCo
         has_type = surface.get("surface_type") is not None
         bucket = _SURFACE_TYPE_MAP.get(surface.surface_type, "other") if has_type else "other"
         setattr(counts, bucket, getattr(counts, bucket) + 1)
+    for obj in simple:
+        bucket = SIMPLE_SURFACE_TYPES[obj.obj_type]
+        setattr(counts, bucket, getattr(counts, bucket) + 1)
     return counts
 
 
-def _fenestration_counts(doc: AnyIDFDocument, surfaces: list[AnyBuildingSurfaceDetailed]) -> tuple[int, int]:
-    """Count windows and doors hosted by a zone's surfaces."""
+def _fenestration_counts(
+    doc: AnyIDFDocument, surfaces: list[AnyBuildingSurfaceDetailed], simple: list[IDFObject]
+) -> tuple[int, int]:
+    """Count windows and doors hosted by a zone's surfaces, detailed or simplified."""
     collection = doc["FenestrationSurface:Detailed"]
     windows = doors = 0
-    for surface in surfaces:
-        for obj in doc.get_referencing(surface.name):
+    hosts = [surface.name for surface in surfaces] + [obj.name for obj in simple]
+    for host in hosts:
+        for obj in doc.get_referencing(host):
+            if obj.obj_type in _SIMPLE_WINDOWS:
+                windows += 1
+                continue
+            if obj.obj_type in _SIMPLE_DOORS:
+                doors += 1
+                continue
             if obj.obj_type != "FenestrationSurface:Detailed":
                 continue
             fen = collection.get(obj.name)
@@ -95,9 +135,14 @@ def _fenestration_counts(doc: AnyIDFDocument, surfaces: list[AnyBuildingSurfaceD
     return windows, doors
 
 
-def _zone_constructions(surfaces: list[AnyBuildingSurfaceDetailed]) -> list[str]:
-    """Unique construction names used by a zone's surfaces."""
-    return sorted({surface.construction_name for surface in surfaces if surface.construction_name})
+def _zone_constructions(surfaces: list[AnyBuildingSurfaceDetailed], simple: list[IDFObject]) -> list[str]:
+    """Unique construction names used by a zone's surfaces, detailed or simplified."""
+    names = {surface.construction_name for surface in surfaces if surface.construction_name}
+    for obj in simple:
+        value = obj.data.get("construction_name")
+        if isinstance(value, str) and value:
+            names.add(value)
+    return sorted(names)
 
 
 def _zone_schedules(refs: set[IDFObject]) -> list[str]:
@@ -134,9 +179,12 @@ def _build_zone_properties(doc: AnyIDFDocument, zone_name: str) -> ZonePropertie
     """Build a ZoneProperties summary for one zone."""
     refs = doc.get_referencing(zone_name)
     surfaces = _zone_surfaces(doc, refs)
-    counts = _surface_counts(surfaces)
+    simple = _zone_simple_surfaces(refs)
+    counts = _surface_counts(surfaces, simple)
+    # Geometry is computed from BuildingSurface:Detailed vertices only, so it stays None for a
+    # zone built entirely from simplified surfaces.
     has_surfaces = len(surfaces) > 0
-    windows, doors = _fenestration_counts(doc, surfaces)
+    windows, doors = _fenestration_counts(doc, surfaces, simple)
     counts.windows = windows
     counts.doors = doors
 
@@ -148,7 +196,7 @@ def _build_zone_properties(doc: AnyIDFDocument, zone_name: str) -> ZonePropertie
         volume_m3=vol,
         height_m=height,
         surface_counts=counts,
-        constructions=_zone_constructions(surfaces),
+        constructions=_zone_constructions(surfaces, simple),
         schedules=_zone_schedules(refs),
         hvac_connections=_zone_hvac_connections(refs, zone_name),
         thermostats=_zone_thermostats(refs),
@@ -165,8 +213,14 @@ def get_zone_properties(
     windows/doors), unique construction names, schedule names referenced by zone loads,
     HVAC equipment connection names, and thermostat control object names.
 
-    Geometry values (area, volume, height) are calculated from BuildingSurface:Detailed
-    vertices and returned as None when no surfaces exist for the zone.
+    Surface counts and constructions cover BuildingSurface:Detailed and the simplified surface
+    objects (Wall:Exterior, Floor:Detailed, Roof, ...); window and door counts cover
+    FenestrationSurface:Detailed and Window/Door/GlazedDoor. Geometry values (area, volume,
+    height) are calculated from BuildingSurface:Detailed vertices only and are None when the
+    zone has none. No areas, orientations, U-factors or internal loads are returned: for
+    envelope metrics run a simulation and query the EnvelopeSummary and
+    InputVerificationandResultsSummary reports; for loads list People, Lights and
+    ElectricEquipment with include_all_fields=True.
 
     Preconditions: model loaded.
     Side effects: none — read-only.

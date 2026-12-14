@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 
 from idfkit_mcp.models import IntegrityIssue, ModelIntegrityResult
 from idfkit_mcp.state import get_state
+from idfkit_mcp.tools.zone_properties import SIMPLE_SURFACE_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -41,18 +42,30 @@ _REQUIRED_CONTROLS = (
 # None instead of raising, and skips the object as it did before; validate_model reports the gap.
 
 
-def _check_zones_with_no_surfaces(doc: AnyIDFDocument) -> list[IntegrityIssue]:
-    """Every Zone must have at least one BuildingSurface:Detailed."""
-    issues: list[IntegrityIssue] = []
-    if "Zone" not in doc:
-        return issues
-
-    # Collect zone names referenced by surfaces
+def _zones_with_surfaces(doc: AnyIDFDocument) -> set[str]:
+    """Lower-cased names of zones that some heat-transfer surface, detailed or simplified, names."""
     surface_zones: set[str] = set()
     if "BuildingSurface:Detailed" in doc:
         for surface in doc["BuildingSurface:Detailed"]:
             if surface.get("zone_name") is not None:
                 surface_zones.add(surface.zone_name.lower())
+    for obj_type in SIMPLE_SURFACE_TYPES:
+        if obj_type not in doc:
+            continue
+        for obj in doc.get_collection(obj_type):
+            zone_name = obj.data.get("zone_name")
+            if isinstance(zone_name, str) and zone_name:
+                surface_zones.add(zone_name.lower())
+    return surface_zones
+
+
+def _check_zones_with_no_surfaces(doc: AnyIDFDocument) -> list[IntegrityIssue]:
+    """Every Zone must have at least one heat-transfer surface, detailed or simplified."""
+    issues: list[IntegrityIssue] = []
+    if "Zone" not in doc:
+        return issues
+
+    surface_zones = _zones_with_surfaces(doc)
 
     for zone in doc["Zone"]:
         if zone.name.lower() not in surface_zones:
@@ -62,7 +75,7 @@ def _check_zones_with_no_surfaces(doc: AnyIDFDocument) -> list[IntegrityIssue]:
                     category="geometry",
                     object_type="Zone",
                     object_name=zone.name,
-                    message=f"Zone '{zone.name}' has no BuildingSurface:Detailed surfaces.",
+                    message=f"Zone '{zone.name}' has no heat-transfer surfaces (BuildingSurface:Detailed or simplified).",
                 )
             )
     return issues
@@ -226,15 +239,17 @@ def check_model_integrity() -> ModelIntegrityResult:
     """Domain-level pre-simulation QA — catches issues schema validation cannot.
 
     Runs six checks against the loaded model:
-    - Zones with no BuildingSurface:Detailed surfaces
-    - Missing required simulation control objects (Version, Building, Timestep, RunPeriod, SimulationControl)
+    - Zones with no heat-transfer surfaces (BuildingSurface:Detailed or simplified)
+    - Missing required simulation singleton objects (Version, Building, Timestep, RunPeriod, SimulationControl)
     - Orphan schedules (defined but not referenced by any object)
     - Surface boundary condition mismatches (non-reciprocal 'Surface' pairs)
     - Fenestration surfaces referencing non-existent host surfaces
     - ZoneHVAC:EquipmentConnections referencing non-existent zones
 
     Use this after validate_model and before run_simulation. A model can pass
-    validate_model but still fail these checks.
+    validate_model but still fail these checks. HVAC topology (branches, nodes,
+    connectors, setpoint managers, controllers) is not checked: run a design-day
+    simulation for that.
 
     Preconditions: model loaded.
     Side effects: none — read-only.

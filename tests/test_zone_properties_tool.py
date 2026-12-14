@@ -188,3 +188,23 @@ class TestGetZoneProperties:
         assert counts.other == 1
         assert counts.doors == 1
         assert counts.windows == 1
+
+
+class TestSimplifiedGeometry:
+    async def test_simplified_surfaces_are_counted(self, client: object) -> None:
+        state = get_state()
+        doc = new_document()
+        state.document = doc
+        state.schema = doc.schema
+        doc.add("Zone", "Simple")
+        doc.add("Wall:Exterior", "Simple_Wall", zone_name="Simple", construction_name="Ext Wall", validate=False)
+        doc.add("Floor:GroundContact", "Simple_Floor", zone_name="Simple", construction_name="Slab", validate=False)
+        doc.add("Roof", "Simple_Roof", zone_name="Simple", construction_name="Roof", validate=False)
+        doc.add("Window", "Simple_Win", building_surface_name="Simple_Wall", construction_name="Glz", validate=False)
+        doc.add("Door", "Simple_Door", building_surface_name="Simple_Wall", construction_name="Dr", validate=False)
+
+        result = await call_tool(client, "get_zone_properties", {"zone_name": "Simple"}, GetZonePropertiesResult)
+        zone = result.zones[0]
+        counts = zone.surface_counts
+        assert (counts.walls, counts.floors, counts.roofs, counts.windows, counts.doors) == (1, 1, 1, 1, 1)
+        assert zone.constructions == ["Ext Wall", "Roof", "Slab"]

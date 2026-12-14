@@ -25,12 +25,16 @@ Runs domain-level pre-simulation QA that catches issues schema validation does n
 
 Checks include:
 
-- zones with no `BuildingSurface:Detailed` surfaces
-- missing required control objects such as `Version`, `Building`, `Timestep`, `RunPeriod`, and `SimulationControl`
+- zones with no heat-transfer surfaces, whether `BuildingSurface:Detailed` or simplified (`Wall:Exterior`, `Floor:Detailed`, `Roof`, ...)
+- missing required singleton objects such as `Version`, `Building`, `Timestep`, `RunPeriod`, and `SimulationControl`
 - orphan schedules that are defined but never referenced
 - non-reciprocal surface boundary-condition pairs
 - fenestration surfaces with missing host surfaces
 - `ZoneHVAC:EquipmentConnections` rows that reference missing zones
+
+It does not check HVAC topology: branches, nodes, connectors, setpoint managers and controllers
+are not inspected, and `validate_model` cannot see a mistyped node name because node fields are
+plain strings. A design-day `run_simulation` is the check for loop connectivity.
 
 ## Recommended Gate
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from sqlite3 import OperationalError
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -159,6 +160,7 @@ def _ensure_sqlite_output(doc: AnyIDFDocument[Literal[True]]) -> None:
 # each name against the report_name choices of every supported release.
 _RequiredSummaryReport = Literal[
     "AnnualBuildingUtilityPerformanceSummary",
+    "EnvelopeSummary",
     "InputVerificationandResultsSummary",
     "SensibleHeatGainSummary",
     "SystemSummary",
@@ -166,6 +168,7 @@ _RequiredSummaryReport = Literal[
 ]
 _REQUIRED_SUMMARY_REPORTS: frozenset[_RequiredSummaryReport] = frozenset({
     "AnnualBuildingUtilityPerformanceSummary",
+    "EnvelopeSummary",
     "InputVerificationandResultsSummary",
     "SensibleHeatGainSummary",
     "SystemSummary",
@@ -402,30 +405,67 @@ def _classify_warnings(errors: Any) -> list[ClassifiedWarning]:
     return classified
 
 
-def _query_unmet_hours(sql: Any) -> tuple[list[UnmetHoursRow], float, float]:
-    """Query unmet heating/cooling hours by zone from SystemSummary SQL tabular data."""
+@dataclass(frozen=True)
+class _UnmetHours:
+    """Unmet hours read from the SystemSummary "Time Setpoint Not Met" table."""
+
+    rows: list[UnmetHoursRow]
+    heating: float
+    """Facility hours with heating unmet in one or more zones (occupied hours when reported)."""
+    cooling: float
+    """Facility hours with cooling unmet in one or more zones (occupied hours when reported)."""
+    note: str | None = None
+
+
+def _query_unmet_hours(sql: Any) -> _UnmetHours:
+    """Query unmet heating/cooling hours from SystemSummary SQL tabular data.
+
+    Per-zone rows are reported as they are. The facility totals come from EnergyPlus's own
+    "Facility" row, which counts an hour once when one or more zones is unmet, and prefer the
+    occupied-hour columns, which are what ASHRAE 90.1 Appendix G counts. Summing zone rows
+    instead would count an hour once per unmet zone.
+    """
     from collections import defaultdict
 
     # EnergyPlus stores "Time Setpoint Not Met" in SystemSummary, not ABUPS
     rows = sql.get_tabular_data(report_name=_SYSTEM_SUMMARY, table_name="Time Setpoint Not Met")
     zone_data: dict[str, dict[str, float]] = defaultdict(dict)
+    facility: dict[str, float] = {}
     for row in rows:
         val = _try_float(row.value)
-        if val is None or row.row_name.lower() in ("facility", "total"):
+        if val is None or row.row_name.lower() == "total":
+            continue
+        if row.row_name.lower() == "facility":
+            facility[row.column_name] = val
             continue
         zone_data[row.row_name][row.column_name] = val
 
     result_rows: list[UnmetHoursRow] = []
-    total_heat = 0.0
-    total_cool = 0.0
     for zone, cols in sorted(zone_data.items()):
-        # Use "During Heating"/"During Cooling"; fall back to occupied variants
-        heat = cols.get("During Heating", cols.get("During Occupied Heating", 0.0))
-        cool = cols.get("During Cooling", cols.get("During Occupied Cooling", 0.0))
-        result_rows.append(UnmetHoursRow(zone=zone, heating_hours=heat, cooling_hours=cool))
-        total_heat += heat
-        total_cool += cool
-    return result_rows, total_heat, total_cool
+        result_rows.append(
+            UnmetHoursRow(
+                zone=zone,
+                heating_hours=cols.get("During Heating", cols.get("During Occupied Heating", 0.0)),
+                cooling_hours=cols.get("During Cooling", cols.get("During Occupied Cooling", 0.0)),
+                occupied_heating_hours=cols.get("During Occupied Heating"),
+                occupied_cooling_hours=cols.get("During Occupied Cooling"),
+            )
+        )
+
+    def _facility(kind: str) -> float | None:
+        return facility.get(f"During Occupied {kind}", facility.get(f"During {kind}"))
+
+    heating, cooling = _facility("Heating"), _facility("Cooling")
+    if heating is not None and cooling is not None:
+        return _UnmetHours(rows=result_rows, heating=heating, cooling=cooling)
+
+    # No Facility row: the largest zone value is the only count that cannot overstate.
+    heating = max((r.occupied_heating_hours or r.heating_hours for r in result_rows), default=0.0)
+    cooling = max((r.occupied_cooling_hours or r.cooling_hours for r in result_rows), default=0.0)
+    note = (
+        "No Facility row in 'Time Setpoint Not Met'; facility unmet hours are the largest zone values (a lower bound)."
+    )
+    return _UnmetHours(rows=result_rows, heating=heating, cooling=cooling, note=note)
 
 
 def _query_end_uses(sql: Any) -> list[EndUseRow]:
@@ -491,21 +531,34 @@ def _build_qa_flags(
             )
         )
 
-    total_unmet = total_unmet_heating + total_unmet_cooling
-    if total_unmet > 1000:
+    # ASHRAE 90.1 G3.1.2.3 counts an hour once if any zone is unmet for heating OR cooling, and
+    # allows 300. EnergyPlus reports heating and cooling separately, so the combined count is only
+    # known to lie between the larger of the two and their sum.
+    lower = max(total_unmet_heating, total_unmet_cooling)
+    upper = total_unmet_heating + total_unmet_cooling
+    span = f"heating {total_unmet_heating:.0f} h, cooling {total_unmet_cooling:.0f} h"
+    if lower > 1000:
         flags.append(
             SimulationQAFlag(
                 severity="critical",
                 flag="very_high_unmet_hours",
-                message=f"{total_unmet:.0f} total unmet hours — HVAC system is severely undersized or misconfigured.",
+                message=f"At least {lower:.0f} unmet hours ({span}) — HVAC system is severely undersized or misconfigured.",
             )
         )
-    elif total_unmet > 300:
+    elif lower > 300:
         flags.append(
             SimulationQAFlag(
                 severity="warning",
                 flag="high_unmet_hours",
-                message=f"{total_unmet:.0f} total unmet hours — review HVAC sizing and thermostat setpoints.",
+                message=f"At least {lower:.0f} unmet hours ({span}), above the 300 allowed by ASHRAE 90.1 G3.1.2.3 — review HVAC sizing and thermostat setpoints.",
+            )
+        )
+    elif upper > 300:
+        flags.append(
+            SimulationQAFlag(
+                severity="info",
+                flag="unmet_hours_may_exceed_limit",
+                message=f"Unmet hours are between {lower:.0f} and {upper:.0f} ({span}); ASHRAE 90.1 G3.1.2.3 allows 300 combined. Hours unmet for both in the same hour count once, so check hourly Facility Heating/Cooling Setpoint Not Met While Occupied Time to settle it.",
             )
         )
 
@@ -561,7 +614,10 @@ def get_results_summary() -> GetResultsSummaryResult:
             with SQLResult(result.sql_path) as sql:
                 sql_available = True
                 try:
-                    unmet_hours, total_unmet_heating, total_unmet_cooling = _query_unmet_hours(sql)
+                    unmet = _query_unmet_hours(sql)
+                    unmet_hours, total_unmet_heating, total_unmet_cooling = unmet.rows, unmet.heating, unmet.cooling
+                    if unmet.note:
+                        notes.append(unmet.note)
                 except Exception as e:
                     notes.append(f"Unmet hours unavailable: {e}")
                 try:
@@ -591,6 +647,8 @@ def get_results_summary() -> GetResultsSummaryResult:
         "unmet_hours": [u.model_dump() for u in unmet_hours] if sql_available else None,
         "total_unmet_heating_hours": total_unmet_heating if sql_available else None,
         "total_unmet_cooling_hours": total_unmet_cooling if sql_available else None,
+        "unmet_hours_combined_min": max(total_unmet_heating, total_unmet_cooling) if sql_available else None,
+        "unmet_hours_combined_max": total_unmet_heating + total_unmet_cooling if sql_available else None,
         "end_uses": [e.model_dump() for e in end_uses] if sql_available else None,
         "classified_warnings": [w.model_dump() for w in classified] if classified else None,
         "qa_flags": [f.model_dump() for f in qa_flags] if qa_flags else None,

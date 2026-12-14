@@ -59,7 +59,7 @@ def object_schema(object_type: str) -> ResourceResult:
 
 
 @resource(
-    "idfkit://model/objects/{object_type}/{name}",
+    "idfkit://model/objects/{object_type}/{name*}",
     name="object_data",
     title="Object Data",
     description="All field values for a specific EnergyPlus object.",
@@ -132,7 +132,7 @@ def documentation_urls(object_type: str) -> ResourceResult:
 
 
 @resource(
-    "idfkit://model/references/{name}",
+    "idfkit://model/references/{name*}",
     name="object_references",
     title="Object References",
     description="Bidirectional references: who references this object and what it references.",

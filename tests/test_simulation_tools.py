@@ -535,3 +535,67 @@ class TestEnsureSummaryReports:
         obj = doc["Output:Table:SummaryReports"].first()
         # Nothing appended beyond what's already there
         assert len(obj.reports) == len(_REQUIRED_SUMMARY_REPORTS)
+
+
+class TestUnmetHours:
+    """Unmet hours come from EnergyPlus's Facility row and are judged against 90.1's combined 300."""
+
+    @staticmethod
+    def _sql(rows: list[tuple[str, str, str]]) -> SimpleNamespace:
+        cells = [SimpleNamespace(row_name=r, column_name=c, value=v) for r, c, v in rows]
+        return SimpleNamespace(get_tabular_data=lambda **_: cells)
+
+    def test_facility_row_is_used_not_the_zone_sum(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Heating", "200"),
+            ("ZONE A", "During Occupied Heating", "150"),
+            ("ZONE A", "During Occupied Cooling", "10"),
+            ("ZONE B", "During Heating", "200"),
+            ("ZONE B", "During Occupied Heating", "150"),
+            ("ZONE B", "During Occupied Cooling", "20"),
+            ("Facility", "During Heating", "210"),
+            ("Facility", "During Occupied Heating", "160"),
+            ("Facility", "During Cooling", "40"),
+            ("Facility", "During Occupied Cooling", "25"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (160, 25)
+        assert unmet.note is None
+        assert [r.zone for r in unmet.rows] == ["ZONE A", "ZONE B"]
+        assert unmet.rows[0].occupied_heating_hours == 150
+
+    def test_without_facility_row_takes_the_largest_zone(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Occupied Heating", "120"),
+            ("ZONE B", "During Occupied Heating", "90"),
+            ("ZONE B", "During Occupied Cooling", "30"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (120, 30)
+        assert unmet.note is not None
+
+    @pytest.mark.parametrize(
+        ("heating", "cooling", "flag"),
+        [
+            (100, 100, None),
+            (200, 200, "unmet_hours_may_exceed_limit"),
+            (310, 0, "high_unmet_hours"),
+            (1200, 50, "very_high_unmet_hours"),
+        ],
+    )
+    def test_flags_follow_the_combined_limit(self, heating: float, cooling: float, flag: str | None) -> None:
+        from idfkit_mcp.tools.simulation import _build_qa_flags
+
+        errors = SimpleNamespace(has_fatal=False, has_severe=False)
+        flags = {f.flag for f in _build_qa_flags(errors, heating, cooling, [], sql_available=True)}
+        unmet_flags = {f for f in flags if "unmet" in f}
+        assert unmet_flags == ({flag} if flag else set())
+
+    def test_envelope_summary_is_requested(self) -> None:
+        from idfkit_mcp.tools.simulation import _REQUIRED_SUMMARY_REPORTS
+
+        assert "EnvelopeSummary" in _REQUIRED_SUMMARY_REPORTS
