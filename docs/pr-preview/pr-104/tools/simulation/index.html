@@ -2250,9 +2250,10 @@
 <li><code>variable_name</code> (required): output variable name (e.g. <code>"Zone Mean Air Temperature"</code>)</li>
 <li><code>key_value</code>: zone or surface name, <code>"*"</code> for environment-level variables (default <code>"*"</code>)</li>
 <li><code>frequency</code>: reporting frequency filter (<code>"Timestep"</code>, <code>"Hourly"</code>, <code>"Daily"</code>, <code>"Monthly"</code>, <code>"RunPeriod"</code>, <code>"Annual"</code>)</li>
-<li><code>environment</code>: filter by environment type (<code>"sizing"</code> or <code>"annual"</code>)</li>
-<li><code>limit</code>: maximum data points to return (default <code>24</code>)</li>
+<li><code>environment</code>: environments to read: <code>"sizing"</code> (design days and other sizing periods), <code>"annual"</code> (run periods) or <code>"all"</code> (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise</li>
+<li><code>limit</code>: maximum data points to return (default <code>24</code>); with <code>environment="all"</code>, the maximum per environment</li>
 </ul>
+<p>With <code>environment="all"</code>, each point carries an <code>environment</code> field, <code>"sizing"</code> or <code>"annual"</code>, and the sizing points come first. The label is needed because a design day can share its timestamps with the run period.</p>
 <p>Requires <code>Output:SQLite</code> in the model. Returns a descriptive error if the SQL file is missing or the query fails.</p>
 <h2 id="query_simulation_table"><code>query_simulation_table</code><a class="headerlink" href="#query_simulation_table" title="Permanent link">&para;</a></h2>
 <p>Query tabular report data from the last simulation's SQL output.</p>
@@ -2274,9 +2275,10 @@
 <li><code>variable_name</code> (required): output variable name (e.g. <code>"Zone Mean Air Temperature"</code>)</li>
 <li><code>key_value</code>: zone or surface name, <code>"*"</code> for environment-level variables (default <code>"*"</code>)</li>
 <li><code>frequency</code>: reporting frequency filter</li>
-<li><code>environment</code>: filter by environment type (<code>"sizing"</code> or <code>"annual"</code>)</li>
-<li><code>output_path</code>: output CSV file path (defaults to a file in the simulation output directory). Must resolve within an allowed output directory (see <code>IDFKIT_MCP_OUTPUT_DIRS</code>)</li>
+<li><code>environment</code>: environments to read: <code>"sizing"</code> (design days and other sizing periods), <code>"annual"</code> (run periods) or <code>"all"</code> (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise</li>
+<li><code>output_path</code>: output CSV file path (defaults to a file in the simulation output directory, named after the variable and any key, frequency and environment given). Must resolve within an allowed output directory (see <code>IDFKIT_MCP_OUTPUT_DIRS</code>)</li>
 </ul>
+<p>With <code>environment="all"</code>, the CSV starts with an <code>environment</code> column, <code>sizing</code> or <code>annual</code>, so that rows with the same timestamp can be told apart.</p>
 <h2 id="analyze_peak_loads"><code>analyze_peak_loads</code><a class="headerlink" href="#analyze_peak_loads" title="Permanent link">&para;</a></h2>
 <p>Analyzes facility and zone-level heating/cooling peaks for QA/QC.</p>
 <p>Highlights:</p>
