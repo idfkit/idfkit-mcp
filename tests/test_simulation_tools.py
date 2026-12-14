@@ -634,3 +634,49 @@ class TestUnmetHours:
         from idfkit_mcp.tools.simulation import _REQUIRED_SUMMARY_REPORTS
 
         assert "EnvelopeSummary" in _REQUIRED_SUMMARY_REPORTS
+
+    def test_results_summary_reports_the_combined_range(self, tmp_path: Path) -> None:
+        from contextlib import nullcontext
+
+        from idfkit_mcp.tools import simulation
+
+        cells = [
+            SimpleNamespace(row_name=r, column_name=c, value=v)
+            for r, c, v in [
+                ("ZONE A", "During Occupied Heating", "180"),
+                ("ZONE A", "During Occupied Cooling", "150"),
+            ]
+        ]
+
+        def tabular(*, report_name: str, table_name: str) -> list[SimpleNamespace]:
+            return cells if table_name == "Time Setpoint Not Met" else []
+
+        sql = SimpleNamespace(get_tabular_data=tabular)
+        errors = SimpleNamespace(
+            fatal=[],
+            severe=[],
+            warnings=[],
+            has_fatal=False,
+            has_severe=False,
+            fatal_count=0,
+            severe_count=0,
+            warning_count=0,
+            summary=lambda: "",
+        )
+        result = SimpleNamespace(
+            errors=errors, sql_path=tmp_path / "eplusout.sql", success=True, runtime_seconds=1.0, run_dir=tmp_path
+        )
+        state = SimpleNamespace(require_simulation_result=lambda: result)
+
+        with (
+            patch.object(simulation, "get_state", return_value=state),
+            patch("idfkit.simulation.parsers.sql.SQLResult", return_value=nullcontext(sql)),
+        ):
+            summary = simulation.get_results_summary()
+
+        assert (summary.total_unmet_heating_hours, summary.total_unmet_cooling_hours) == (180, 150)
+        assert (summary.unmet_hours_combined_min, summary.unmet_hours_combined_max) == (180, 330)
+        assert summary.notes is not None
+        assert len(summary.notes) == 2  # no Facility row: one note per kind
+        assert summary.qa_flags is not None
+        assert {f.flag for f in summary.qa_flags} == {"unmet_hours_may_exceed_limit"}
