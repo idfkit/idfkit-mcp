@@ -56,6 +56,10 @@ class TestRunSimulation:
     async def test_annual_without_weather_is_refused(self, client: object, state_with_model: ServerState) -> None:
         state_with_model.weather_file = None
         with pytest.raises(ToolError, match="weather_file"):
+            await call_tool(client, "run_simulation", {"annual": True})
+
+    async def test_design_day_with_annual_is_refused(self, client: object, state_with_model: ServerState) -> None:
+        with pytest.raises(ToolError, match="cannot both be True"):
             await call_tool(client, "run_simulation", {"design_day": True, "annual": True})
 
     async def test_output_directory_accepted(self, client: object, state_with_model: ServerState) -> None:
@@ -562,7 +566,7 @@ class TestUnmetHours:
         ])
         unmet = _query_unmet_hours(sql)
         assert (unmet.heating, unmet.cooling) == (160, 25)
-        assert unmet.note is None
+        assert unmet.notes == ()
         assert [r.zone for r in unmet.rows] == ["ZONE A", "ZONE B"]
         assert unmet.rows[0].occupied_heating_hours == 150
 
@@ -576,7 +580,38 @@ class TestUnmetHours:
         ])
         unmet = _query_unmet_hours(sql)
         assert (unmet.heating, unmet.cooling) == (120, 30)
-        assert unmet.note is not None
+        assert len(unmet.notes) == 2
+
+    def test_zero_occupied_hours_are_not_missing(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Heating", "500"),
+            ("ZONE A", "During Occupied Heating", "0"),
+            ("ZONE A", "During Occupied Cooling", "0"),
+        ])
+        assert _query_unmet_hours(sql).heating == 0
+
+    def test_partial_facility_row_falls_back_per_kind(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Occupied Heating", "80"),
+            ("ZONE A", "During Occupied Cooling", "70"),
+            ("Facility", "During Occupied Heating", "90"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (90, 70)
+        assert len(unmet.notes) == 1
+        assert "cooling" in unmet.notes[0]
+
+    def test_empty_table_has_no_totals(self) -> None:
+        from idfkit_mcp.tools.simulation import _build_qa_flags, _query_unmet_hours
+
+        unmet = _query_unmet_hours(self._sql([]))
+        assert (unmet.heating, unmet.cooling, unmet.notes) == (None, None, ())
+        errors = SimpleNamespace(has_fatal=False, has_severe=False)
+        assert not [f for f in _build_qa_flags(errors, None, None, [], sql_available=True) if "unmet" in f.flag]
 
     @pytest.mark.parametrize(
         ("heating", "cooling", "flag"),

@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their constructions.
 - `idfkit://model/objects/{type}/{name}` and `idfkit://model/references/{name}` accept names that
   contain `/`, such as `1/2IN Gypsum`.
+- `run_simulation(design_day=True, annual=True)` is refused with an explanation. EnergyPlus will not
+  start with both `-D` and `-a`; an autosized annual run sizes first when `SimulationControl`'s
+  sizing flags are on.
+- `get_zone_properties` no longer credits a zone with the surfaces, constructions and windows of
+  an interzone surface that belongs to the zone next door.
+- When the "Time Setpoint Not Met" table is empty or unreadable, the unmet-hours totals are `null`
+  rather than 0, and no unmet-hours flag is raised, so missing data no longer reads as a pass. A
+  zone with zero occupied unmet hours is no longer read as missing, and a `Facility` row with only
+  one of heating or cooling keeps that value.
 
 ### Changed
 

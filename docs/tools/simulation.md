@@ -8,7 +8,9 @@ Parameters:
 
 - `weather_file`: explicit EPW path (optional if weather already downloaded)
 - `design_day`: design-day-only run
-- `annual`: annual run
+- `annual`: annual run. Not with `design_day`: EnergyPlus refuses `-D` with `-a`, so the tool
+  rejects the pair. An autosized model is sized before the annual period when `SimulationControl`
+  turns on zone, system and plant sizing.
 - `energyplus_dir`: optional explicit EnergyPlus directory or executable path
 - `energyplus_version`: optional EnergyPlus version filter (for example `25.1.0`)
 - `output_directory`: optional output directory for simulation results

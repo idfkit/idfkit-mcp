@@ -64,8 +64,8 @@ RESOURCES (read-only state, read any time):
 TIPS:
   - Prefer batch_add_objects over repeated add_object calls
   - Call describe_object_type before adding any object to learn required fields
-  - get_zone_properties gives a typed summary of zone geometry, surface counts, construction names,
-    and HVAC connections; it returns no loads, areas or U-factors
+  - get_zone_properties gives zone floor area, volume and height, surface counts, construction
+    names and HVAC connections; it returns no loads, surface areas, orientations or U-factors
   - check_model_integrity does not check HVAC topology (branches, nodes, setpoint managers);
     only a simulation does
   - analyze_peak_loads decomposes facility/zone peaks into components and flags QA issues

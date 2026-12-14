@@ -75,17 +75,28 @@ _SIMPLE_WINDOWS = frozenset({"Window", "GlazedDoor", "Window:Interzone", "Glazed
 _SIMPLE_DOORS = frozenset({"Door", "Door:Interzone"})
 
 
-def _zone_simple_surfaces(refs: set[IDFObject]) -> list[IDFObject]:
+def _in_zone(obj: IDFObject, zone_name: str) -> bool:
+    """Whether *obj*'s own zone_name is *zone_name*.
+
+    A surface also refers to a zone through its outside boundary condition object (an interzone
+    wall names the zone next door), so a reference alone does not make it that zone's surface.
+    """
+    value = obj.data.get("zone_name")
+    return isinstance(value, str) and value.casefold() == zone_name.casefold()
+
+
+def _zone_simple_surfaces(refs: set[IDFObject], zone_name: str) -> list[IDFObject]:
     """The zone's simplified heat-transfer surfaces (Wall:Exterior, Floor:Detailed, Roof, ...)."""
-    return sorted((obj for obj in refs if obj.obj_type in SIMPLE_SURFACE_TYPES), key=lambda o: o.name)
+    surfaces = (obj for obj in refs if obj.obj_type in SIMPLE_SURFACE_TYPES and _in_zone(obj, zone_name))
+    return sorted(surfaces, key=lambda o: o.name)
 
 
-def _zone_surfaces(doc: AnyIDFDocument, refs: set[IDFObject]) -> list[AnyBuildingSurfaceDetailed]:
-    """The zone's BuildingSurface:Detailed objects, typed as every EnergyPlus release declares them."""
+def _zone_surfaces(doc: AnyIDFDocument, refs: set[IDFObject], zone_name: str) -> list[AnyBuildingSurfaceDetailed]:
+    """The zone's own BuildingSurface:Detailed objects, typed as every EnergyPlus release declares them."""
     collection = doc["BuildingSurface:Detailed"]
     surfaces: list[AnyBuildingSurfaceDetailed] = []
     for obj in refs:
-        if obj.obj_type != "BuildingSurface:Detailed":
+        if obj.obj_type != "BuildingSurface:Detailed" or not _in_zone(obj, zone_name):
             continue
         surface = collection.get(obj.name)
         if surface is not None:
@@ -178,8 +189,8 @@ def _zone_thermostats(refs: set[IDFObject]) -> list[str]:
 def _build_zone_properties(doc: AnyIDFDocument, zone_name: str) -> ZoneProperties:
     """Build a ZoneProperties summary for one zone."""
     refs = doc.get_referencing(zone_name)
-    surfaces = _zone_surfaces(doc, refs)
-    simple = _zone_simple_surfaces(refs)
+    surfaces = _zone_surfaces(doc, refs, zone_name)
+    simple = _zone_simple_surfaces(refs, zone_name)
     counts = _surface_counts(surfaces, simple)
     # Geometry is computed from BuildingSurface:Detailed vertices only, so it stays None for a
     # zone built entirely from simplified surfaces.
@@ -217,7 +228,7 @@ def get_zone_properties(
     objects (Wall:Exterior, Floor:Detailed, Roof, ...); window and door counts cover
     FenestrationSurface:Detailed and Window/Door/GlazedDoor. Geometry values (area, volume,
     height) are calculated from BuildingSurface:Detailed vertices only and are None when the
-    zone has none. No areas, orientations, U-factors or internal loads are returned: for
+    zone has none. No surface areas, orientations, U-factors or internal loads are returned: for
     envelope metrics run a simulation and query the EnvelopeSummary and
     InputVerificationandResultsSummary reports; for loads list People, Lights and
     ElectricEquipment with include_all_fields=True.

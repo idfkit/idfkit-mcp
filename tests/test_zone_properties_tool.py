@@ -208,3 +208,25 @@ class TestSimplifiedGeometry:
         counts = zone.surface_counts
         assert (counts.walls, counts.floors, counts.roofs, counts.windows, counts.doors) == (1, 1, 1, 1, 1)
         assert zone.constructions == ["Ext Wall", "Roof", "Slab"]
+
+    async def test_interzone_surface_counts_for_its_own_zone_only(self, client: object) -> None:
+        state = get_state()
+        doc = new_document()
+        state.document = doc
+        state.schema = doc.schema
+        doc.add("Zone", "A")
+        doc.add("Zone", "B")
+        doc.add(
+            "Wall:Interzone",
+            "A_to_B",
+            zone_name="A",
+            construction_name="Partition",
+            outside_boundary_condition_object="B",
+            validate=False,
+        )
+
+        result = await call_tool(client, "get_zone_properties", model=GetZonePropertiesResult)
+        zones = {z.name: z for z in result.zones}
+        assert zones["A"].surface_counts.walls == 1
+        assert zones["B"].surface_counts.walls == 0
+        assert zones["B"].constructions == []
