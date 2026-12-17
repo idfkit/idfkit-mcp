@@ -8,7 +8,9 @@ Parameters:
 
 - `weather_file`: explicit EPW path (optional if weather already downloaded)
 - `design_day`: design-day-only run
-- `annual`: annual run
+- `annual`: annual run. Not with `design_day`: EnergyPlus refuses `-D` with `-a`, so the tool
+  rejects the pair. An autosized model is sized before the annual period when `SimulationControl`
+  turns on zone, system and plant sizing.
 - `energyplus_dir`: optional explicit EnergyPlus directory or executable path
 - `energyplus_version`: optional EnergyPlus version filter (for example `25.1.0`)
 - `output_directory`: optional output directory for simulation results
@@ -104,6 +106,20 @@ Use this when you want a browsable report browser instead of pulling individual 
 Simulation data is also exposed via read-only MCP resources:
 
 - `idfkit://simulation/results`: structured summary of the latest run, including `sql_available`, `unmet_hours`, `end_uses`, `classified_warnings`, `qa_flags`, and any notes
+
+Unmet hours: `total_unmet_heating_hours` and `total_unmet_cooling_hours` come from EnergyPlus's
+`Facility` row of the SystemSummary "Time Setpoint Not Met" table, which counts an hour once when
+one or more zones is unmet, and use the occupied-hour columns when EnergyPlus reports them.
+ASHRAE 90.1 G3.1.2.3 allows 300 hours in which any zone is unmet for heating *or* cooling.
+EnergyPlus reports the two separately, so that combined count is only bounded:
+`unmet_hours_combined_min` (the larger) and `unmet_hours_combined_max` (the sum). The
+`high_unmet_hours` flag fires when the lower bound passes 300, and `unmet_hours_may_exceed_limit`
+when only the upper bound does.
+
+`run_simulation` adds `AnnualBuildingUtilityPerformanceSummary`, `EnvelopeSummary`,
+`InputVerificationandResultsSummary`, `SensibleHeatGainSummary`, `SystemSummary` and
+`HVACSizingSummary` to `Output:Table:SummaryReports` for the run, so envelope U-factors, SHGC and
+the window-to-wall ratio by orientation can always be read with `query_simulation_table`.
 - `idfkit://simulation/peak-loads`: the same peak-load QA/QC analysis returned by `analyze_peak_loads`
 - `idfkit://simulation/report`: the full tabular simulation report as JSON
 - `ui://idfkit/peak-loads-viewer.html`: companion MCP Apps viewer for peak-load analysis

@@ -188,3 +188,45 @@ class TestGetZoneProperties:
         assert counts.other == 1
         assert counts.doors == 1
         assert counts.windows == 1
+
+
+class TestSimplifiedGeometry:
+    async def test_simplified_surfaces_are_counted(self, client: object) -> None:
+        state = get_state()
+        doc = new_document()
+        state.document = doc
+        state.schema = doc.schema
+        doc.add("Zone", "Simple")
+        doc.add("Wall:Exterior", "Simple_Wall", zone_name="Simple", construction_name="Ext Wall", validate=False)
+        doc.add("Floor:GroundContact", "Simple_Floor", zone_name="Simple", construction_name="Slab", validate=False)
+        doc.add("Roof", "Simple_Roof", zone_name="Simple", construction_name="Roof", validate=False)
+        doc.add("Window", "Simple_Win", building_surface_name="Simple_Wall", construction_name="Glz", validate=False)
+        doc.add("Door", "Simple_Door", building_surface_name="Simple_Wall", construction_name="Dr", validate=False)
+
+        result = await call_tool(client, "get_zone_properties", {"zone_name": "Simple"}, GetZonePropertiesResult)
+        zone = result.zones[0]
+        counts = zone.surface_counts
+        assert (counts.walls, counts.floors, counts.roofs, counts.windows, counts.doors) == (1, 1, 1, 1, 1)
+        assert zone.constructions == ["Ext Wall", "Roof", "Slab"]
+
+    async def test_interzone_surface_counts_for_its_own_zone_only(self, client: object) -> None:
+        state = get_state()
+        doc = new_document()
+        state.document = doc
+        state.schema = doc.schema
+        doc.add("Zone", "A")
+        doc.add("Zone", "B")
+        doc.add(
+            "Wall:Interzone",
+            "A_to_B",
+            zone_name="A",
+            construction_name="Partition",
+            outside_boundary_condition_object="B",
+            validate=False,
+        )
+
+        result = await call_tool(client, "get_zone_properties", model=GetZonePropertiesResult)
+        zones = {z.name: z for z in result.zones}
+        assert zones["A"].surface_counts.walls == 1
+        assert zones["B"].surface_counts.walls == 0
+        assert zones["B"].constructions == []

@@ -57,6 +57,10 @@ class TestRunSimulation:
     async def test_annual_without_weather_is_refused(self, client: object, state_with_model: ServerState) -> None:
         state_with_model.weather_file = None
         with pytest.raises(ToolError, match="weather_file"):
+            await call_tool(client, "run_simulation", {"annual": True})
+
+    async def test_design_day_with_annual_is_refused(self, client: object, state_with_model: ServerState) -> None:
+        with pytest.raises(ToolError, match="cannot both be True"):
             await call_tool(client, "run_simulation", {"design_day": True, "annual": True})
 
     async def test_output_directory_accepted(self, client: object, state_with_model: ServerState) -> None:
@@ -749,3 +753,147 @@ def _patch_environment_series(monkeypatch: pytest.MonkeyPatch, missing: set[str]
 
     monkeypatch.setattr("idfkit.simulation.parsers.sql.SQLResult.get_timeseries", fake_get_timeseries)
     return calls
+
+
+class TestUnmetHours:
+    """Unmet hours come from EnergyPlus's Facility row and are judged against 90.1's combined 300."""
+
+    @staticmethod
+    def _sql(rows: list[tuple[str, str, str]]) -> SimpleNamespace:
+        cells = [
+            SQLTabularRow("SystemSummary", "Entire Facility", "Time Setpoint Not Met", r, c, "hr", v)
+            for r, c, v in rows
+        ]
+        return SimpleNamespace(get_tabular_data=lambda **_: cells)
+
+    def test_facility_row_is_used_not_the_zone_sum(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Heating", "200"),
+            ("ZONE A", "During Occupied Heating", "150"),
+            ("ZONE A", "During Occupied Cooling", "10"),
+            ("ZONE B", "During Heating", "200"),
+            ("ZONE B", "During Occupied Heating", "150"),
+            ("ZONE B", "During Occupied Cooling", "20"),
+            ("Facility", "During Heating", "210"),
+            ("Facility", "During Occupied Heating", "160"),
+            ("Facility", "During Cooling", "40"),
+            ("Facility", "During Occupied Cooling", "25"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (160, 25)
+        assert unmet.notes == ()
+        assert [r.zone for r in unmet.rows] == ["ZONE A", "ZONE B"]
+        assert unmet.rows[0].occupied_heating_hours == 150
+
+    def test_without_facility_row_takes_the_largest_zone(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Occupied Heating", "120"),
+            ("ZONE B", "During Occupied Heating", "90"),
+            ("ZONE B", "During Occupied Cooling", "30"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (120, 30)
+        assert len(unmet.notes) == 2
+
+    def test_zero_occupied_hours_are_not_missing(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Heating", "500"),
+            ("ZONE A", "During Occupied Heating", "0"),
+            ("ZONE A", "During Occupied Cooling", "0"),
+        ])
+        assert _query_unmet_hours(sql).heating == 0
+
+    def test_partial_facility_row_falls_back_per_kind(self) -> None:
+        from idfkit_mcp.tools.simulation import _query_unmet_hours
+
+        sql = self._sql([
+            ("ZONE A", "During Occupied Heating", "80"),
+            ("ZONE A", "During Occupied Cooling", "70"),
+            ("Facility", "During Occupied Heating", "90"),
+        ])
+        unmet = _query_unmet_hours(sql)
+        assert (unmet.heating, unmet.cooling) == (90, 70)
+        assert len(unmet.notes) == 1
+        assert "cooling" in unmet.notes[0]
+
+    def test_empty_table_has_no_totals(self) -> None:
+        from idfkit_mcp.tools.simulation import _build_qa_flags, _query_unmet_hours
+
+        unmet = _query_unmet_hours(self._sql([]))
+        assert (unmet.heating, unmet.cooling, unmet.notes) == (None, None, ())
+        errors = SimpleNamespace(has_fatal=False, has_severe=False)
+        assert not [f for f in _build_qa_flags(errors, None, None, [], sql_available=True) if "unmet" in f.flag]
+
+    @pytest.mark.parametrize(
+        ("heating", "cooling", "flag"),
+        [
+            (100, 100, None),
+            (200, 200, "unmet_hours_may_exceed_limit"),
+            (310, 0, "high_unmet_hours"),
+            (1200, 50, "very_high_unmet_hours"),
+        ],
+    )
+    def test_flags_follow_the_combined_limit(self, heating: float, cooling: float, flag: str | None) -> None:
+        from idfkit_mcp.tools.simulation import _build_qa_flags
+
+        errors = SimpleNamespace(has_fatal=False, has_severe=False)
+        flags = {f.flag for f in _build_qa_flags(errors, heating, cooling, [], sql_available=True)}
+        unmet_flags = {f for f in flags if "unmet" in f}
+        assert unmet_flags == ({flag} if flag else set())
+
+    def test_envelope_summary_is_requested(self) -> None:
+        from idfkit_mcp.tools.simulation import _REQUIRED_SUMMARY_REPORTS
+
+        assert "EnvelopeSummary" in _REQUIRED_SUMMARY_REPORTS
+
+    def test_results_summary_reports_the_combined_range(self, tmp_path: Path) -> None:
+        from contextlib import nullcontext
+
+        from idfkit_mcp.tools import simulation
+
+        cells = [
+            SQLTabularRow("SystemSummary", "Entire Facility", "Time Setpoint Not Met", r, c, "hr", v)
+            for r, c, v in [
+                ("ZONE A", "During Occupied Heating", "180"),
+                ("ZONE A", "During Occupied Cooling", "150"),
+            ]
+        ]
+
+        def tabular(*, report_name: str, table_name: str) -> list[SQLTabularRow]:
+            return cells if table_name == "Time Setpoint Not Met" else []
+
+        sql = SimpleNamespace(get_tabular_data=tabular)
+        errors = SimpleNamespace(
+            fatal=[],
+            severe=[],
+            warnings=[],
+            has_fatal=False,
+            has_severe=False,
+            fatal_count=0,
+            severe_count=0,
+            warning_count=0,
+            summary=lambda: "",
+        )
+        result = SimpleNamespace(
+            errors=errors, sql_path=tmp_path / "eplusout.sql", success=True, runtime_seconds=1.0, run_dir=tmp_path
+        )
+        state = SimpleNamespace(require_simulation_result=lambda: result)
+
+        with (
+            patch.object(simulation, "get_state", return_value=state),
+            patch("idfkit.simulation.parsers.sql.SQLResult", return_value=nullcontext(sql)),
+        ):
+            summary = simulation.get_results_summary()
+
+        assert (summary.total_unmet_heating_hours, summary.total_unmet_cooling_hours) == (180, 150)
+        assert (summary.unmet_hours_combined_min, summary.unmet_hours_combined_max) == (180, 330)
+        assert summary.notes is not None
+        assert len(summary.notes) == 2  # no Facility row: one note per kind
+        assert summary.qa_flags is not None
+        assert {f.flag for f in summary.qa_flags} == {"unmet_hours_may_exceed_limit"}

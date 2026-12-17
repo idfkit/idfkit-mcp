@@ -52,9 +52,9 @@ class TestCreateServer:
         assert "idfkit://model/summary" in resource_uris
         assert "idfkit://simulation/results" in resource_uris
         assert "idfkit://schema/{object_type}" in template_uris
-        assert "idfkit://model/objects/{object_type}/{name}" in template_uris
+        assert "idfkit://model/objects/{object_type}/{name*}" in template_uris
         assert "idfkit://docs/{object_type}" in template_uris
-        assert "idfkit://model/references/{name}" in template_uris
+        assert "idfkit://model/references/{name*}" in template_uris
 
     async def test_reads_model_summary_resource(self, client: Client, state_with_zones: object) -> None:
         payload = await read_resource_json(client, "idfkit://model/summary")

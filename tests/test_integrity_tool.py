@@ -38,6 +38,17 @@ class TestCheckModelIntegrity:
         zone_issues = [i for i in result.issues if i.category == "geometry" and i.object_type == "Zone"]
         assert any("EmptyZone" in i.message for i in zone_issues)
 
+    async def test_zone_with_simplified_surfaces_passes(self, client: object) -> None:
+        state = get_state()
+        doc = new_document()
+        state.document = doc
+        state.schema = doc.schema
+        doc.add("Zone", "Simple")
+        doc.add("Wall:Exterior", "Simple_Wall", zone_name="Simple", construction_name="", validate=False)
+
+        result = await call_tool(client, "check_model_integrity", model=ModelIntegrityResult)
+        assert not [i for i in result.issues if i.category == "geometry" and i.object_name == "Simple"]
+
     async def test_zone_with_surface_passes(self, client: object, state_with_zones: ServerState) -> None:
         result = await call_tool(client, "check_model_integrity", model=ModelIntegrityResult)
         # Corridor has no surface — expected error; Office does have one

@@ -54,7 +54,7 @@ VERSION MIGRATION:
 
 RESOURCES (read-only state, read any time):
   idfkit://model/summary                     — version, zones, object counts
-  idfkit://model/objects/{type}/{name}       — all field values for one object
+  idfkit://model/objects/{type}/{name}       — all field values for one object ("/" in a name is fine)
   idfkit://model/references/{name}           — bidirectional reference graph
   idfkit://docs/{type}                       — documentation URLs
   idfkit://simulation/results                — post-run QA diagnostics (primary QA signal)
@@ -64,7 +64,10 @@ RESOURCES (read-only state, read any time):
 TIPS:
   - Prefer batch_add_objects over repeated add_object calls
   - Call describe_object_type before adding any object to learn required fields
-  - get_zone_properties gives a typed summary of zone geometry, surfaces, constructions, and HVAC
+  - get_zone_properties gives zone floor area, volume and height, surface counts, construction
+    names and HVAC connections; it returns no loads, surface areas, orientations or U-factors
+  - check_model_integrity does not check HVAC topology (branches, nodes, setpoint managers);
+    only a simulation does
   - analyze_peak_loads decomposes facility/zone peaks into components and flags QA issues
   - get_change_log shows recent mutations in the session
   - Remote clients with no shared filesystem can upload a file via the file_manager UI tool,

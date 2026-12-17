@@ -28,12 +28,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#102](https://github.com/idfkit/idfkit-mcp/pull/102))
 - The results summary parses tabular cells with idfkit's `TabularRow.as_float()`, and the report
   viewer reads the building name through the `doc.building` accessor. Tool output is unchanged.
+- `run_simulation` requests `EnvelopeSummary`, so envelope U-factors and SHGC can always be read
+  with `query_simulation_table`.
+- The server instructions and the `get_zone_properties` description say what the tool does not
+  return, and that `check_model_integrity` does not check HVAC topology.
 
 ### Fixed
 
 - `export_timeseries` without `output_path` names its file after the key, frequency and
   environment given, as well as the variable. Exporting the same variable for a second zone no
   longer overwrites the file of the first.
+- Unmet hours in `idfkit://simulation/results` no longer add zones together. The totals come from
+  EnergyPlus's `Facility` row, which counts an hour once when any zone is unmet, and use occupied
+  hours, as ASHRAE 90.1 G3.1.2.3 does. The QA flags judge the 300-hour limit against the combined
+  heating-or-cooling count, which the results now bound with `unmet_hours_combined_min` and
+  `unmet_hours_combined_max`; a new `unmet_hours_may_exceed_limit` flag marks a run that only the
+  upper bound puts over 300. Per-zone rows add `occupied_heating_hours` and
+  `occupied_cooling_hours`.
+- `check_model_integrity` no longer reports a zone built from simplified surfaces (`Wall:Exterior`,
+  `Floor:Detailed`, `Roof`, ...) as having no surfaces.
+- `get_zone_properties` counts simplified surfaces, `Window`, `Door` and `GlazedDoor`, and lists
+  their constructions.
+- `idfkit://model/objects/{type}/{name}` and `idfkit://model/references/{name}` accept names that
+  contain `/`, such as `1/2IN Gypsum`.
+- `run_simulation(design_day=True, annual=True)` is refused with an explanation. EnergyPlus will not
+  start with both `-D` and `-a`; an autosized annual run sizes first when `SimulationControl`'s
+  sizing flags are on.
+- `get_zone_properties` no longer credits a zone with the surfaces, constructions and windows of
+  an interzone surface that belongs to the zone next door.
+- When the "Time Setpoint Not Met" table is empty or unreadable, the unmet-hours totals are `null`
+  rather than 0, and no unmet-hours flag is raised, so missing data no longer reads as a pass. A
+  zone with zero occupied unmet hours is no longer read as missing, and a `Facility` row with only
+  one of heating or cooling keeps that value.
 
 ## [0.12.1] - 2026-11-21
 

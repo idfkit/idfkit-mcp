@@ -190,6 +190,12 @@ class TestObjectDataResource:
         assert payload["object_type"] == "Zone"
         assert "x_origin" in payload
 
+    async def test_name_with_slash(self, client: object, state_with_model: ServerState) -> None:
+        doc = state_with_model.require_model()
+        doc.add("Material:NoMass", "1/2IN Gypsum", roughness="Smooth", thermal_resistance=0.08)
+        payload = await read_resource_json(client, "idfkit://model/objects/Material:NoMass/1/2IN Gypsum")
+        assert payload["name"] == "1/2IN Gypsum"
+
     async def test_get_singleton(self, client: object, state_with_singletons: ServerState) -> None:
         payload = await read_resource_json(client, "idfkit://schema/SimulationControl")
         assert payload["object_type"] == "SimulationControl"
@@ -199,6 +205,12 @@ class TestObjectReferencesResource:
     async def test_referenced_zone(self, client: object, state_with_zones: ServerState) -> None:
         payload = await read_resource_json(client, "idfkit://model/references/Office")
         assert payload["referenced_by_count"] >= 1
+
+    async def test_name_with_slash(self, client: object, state_with_model: ServerState) -> None:
+        doc = state_with_model.require_model()
+        doc.add("Material:NoMass", "1/2IN Gypsum", roughness="Smooth", thermal_resistance=0.08)
+        payload = await read_resource_json(client, "idfkit://model/references/1/2IN Gypsum")
+        assert payload["referenced_by_count"] == 0
 
     async def test_unreferenced(self, client: object, state_with_zones: ServerState) -> None:
         payload = await read_resource_json(client, "idfkit://model/references/Corridor")
