@@ -67,6 +67,14 @@ class TestChangeLogSummary:
             "batch_add_objects: 1 succeeded, 0 failed",
         ]
 
+    async def test_remove_objects_records_what_it_removed(self, client: object, state_with_model: ServerState) -> None:
+        for name in ("Office", "Lab"):
+            await call_tool(client, "add_object", {"object_type": "Zone", "name": name})
+        await call_tool(client, "remove_objects", {"object_type": "Zone", "force": True})
+
+        log = await call_tool(client, "get_change_log", {"limit": 1}, GetChangeLogResult)
+        assert [entry.summary for entry in log.entries] == ["remove_objects: Zone removed=2"]
+
 
 class TestUnexpectedErrorLogging:
     async def test_defect_keeps_its_traceback(
