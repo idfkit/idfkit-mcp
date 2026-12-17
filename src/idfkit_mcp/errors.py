@@ -21,6 +21,7 @@ _MUTATION_TOOLS: frozenset[str] = frozenset({
     "batch_add_objects",
     "update_object",
     "remove_object",
+    "remove_objects",
     "rename_object",
     "duplicate_object",
     "new_model",
@@ -96,6 +97,10 @@ def _mutation_summary(tool_name: str, result: object) -> str | None:
     if not isinstance(structured, Mapping):
         return None
     fields = cast(Mapping[str, Any], structured)
+    # remove_objects names a type and a count, not one object
+    removed = fields.get("removed")
+    if removed is not None and fields.get("object_type"):
+        return f"{tool_name}: {fields['object_type']} removed={removed}"
     # Prefer named fields that identify what changed
     for key in ("name", "new_name", "file_path", "version", "status"):
         val = fields.get(key)

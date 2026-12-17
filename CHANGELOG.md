@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `get_change_log` records `remove_objects`, with the object type and the number of
+  objects removed. The tool changed the model without leaving an entry.
 - `export_timeseries` without `output_path` names its file after the key, frequency and
   environment given, as well as the variable. Exporting the same variable for a second zone no
   longer overwrites the file of the first.
