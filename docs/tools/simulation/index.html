@@ -2220,7 +2220,9 @@
 <ul>
 <li><code>weather_file</code>: explicit EPW path (optional if weather already downloaded)</li>
 <li><code>design_day</code>: design-day-only run</li>
-<li><code>annual</code>: annual run</li>
+<li><code>annual</code>: annual run. Not with <code>design_day</code>: EnergyPlus refuses <code>-D</code> with <code>-a</code>, so the tool
+  rejects the pair. An autosized model is sized before the annual period when <code>SimulationControl</code>
+  turns on zone, system and plant sizing.</li>
 <li><code>energyplus_dir</code>: optional explicit EnergyPlus directory or executable path</li>
 <li><code>energyplus_version</code>: optional EnergyPlus version filter (for example <code>25.1.0</code>)</li>
 <li><code>output_directory</code>: optional output directory for simulation results</li>
@@ -2248,9 +2250,10 @@
 <li><code>variable_name</code> (required): output variable name (e.g. <code>"Zone Mean Air Temperature"</code>)</li>
 <li><code>key_value</code>: zone or surface name, <code>"*"</code> for environment-level variables (default <code>"*"</code>)</li>
 <li><code>frequency</code>: reporting frequency filter (<code>"Timestep"</code>, <code>"Hourly"</code>, <code>"Daily"</code>, <code>"Monthly"</code>, <code>"RunPeriod"</code>, <code>"Annual"</code>)</li>
-<li><code>environment</code>: filter by environment type (<code>"sizing"</code> or <code>"annual"</code>)</li>
-<li><code>limit</code>: maximum data points to return (default <code>24</code>)</li>
+<li><code>environment</code>: environments to read: <code>"sizing"</code> (design days and other sizing periods), <code>"annual"</code> (run periods) or <code>"all"</code> (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise</li>
+<li><code>limit</code>: maximum data points to return (default <code>24</code>); with <code>environment="all"</code>, the maximum per environment</li>
 </ul>
+<p>With <code>environment="all"</code>, each point carries an <code>environment</code> field, <code>"sizing"</code> or <code>"annual"</code>, and the sizing points come first. The label is needed because a design day can share its timestamps with the run period.</p>
 <p>Requires <code>Output:SQLite</code> in the model. Returns a descriptive error if the SQL file is missing or the query fails.</p>
 <h2 id="query_simulation_table"><code>query_simulation_table</code><a class="headerlink" href="#query_simulation_table" title="Permanent link">&para;</a></h2>
 <p>Query tabular report data from the last simulation's SQL output.</p>
@@ -2272,9 +2275,10 @@
 <li><code>variable_name</code> (required): output variable name (e.g. <code>"Zone Mean Air Temperature"</code>)</li>
 <li><code>key_value</code>: zone or surface name, <code>"*"</code> for environment-level variables (default <code>"*"</code>)</li>
 <li><code>frequency</code>: reporting frequency filter</li>
-<li><code>environment</code>: filter by environment type (<code>"sizing"</code> or <code>"annual"</code>)</li>
-<li><code>output_path</code>: output CSV file path (defaults to a file in the simulation output directory). Must resolve within an allowed output directory (see <code>IDFKIT_MCP_OUTPUT_DIRS</code>)</li>
+<li><code>environment</code>: environments to read: <code>"sizing"</code> (design days and other sizing periods), <code>"annual"</code> (run periods) or <code>"all"</code> (both, in run order). By default the run periods are read when the variable has data there, and the sizing periods otherwise</li>
+<li><code>output_path</code>: output CSV file path (defaults to a file in the simulation output directory, named after the variable and any key, frequency and environment given). Must resolve within an allowed output directory (see <code>IDFKIT_MCP_OUTPUT_DIRS</code>)</li>
 </ul>
+<p>With <code>environment="all"</code>, the CSV starts with an <code>environment</code> column, <code>sizing</code> or <code>annual</code>, so that rows with the same timestamp can be told apart.</p>
 <h2 id="analyze_peak_loads"><code>analyze_peak_loads</code><a class="headerlink" href="#analyze_peak_loads" title="Permanent link">&para;</a></h2>
 <p>Analyzes facility and zone-level heating/cooling peaks for QA/QC.</p>
 <p>Highlights:</p>
@@ -2292,11 +2296,23 @@
 <p>Simulation data is also exposed via read-only MCP resources:</p>
 <ul>
 <li><code>idfkit://simulation/results</code>: structured summary of the latest run, including <code>sql_available</code>, <code>unmet_hours</code>, <code>end_uses</code>, <code>classified_warnings</code>, <code>qa_flags</code>, and any notes</li>
-<li><code>idfkit://simulation/peak-loads</code>: the same peak-load QA/QC analysis returned by <code>analyze_peak_loads</code></li>
-<li><code>idfkit://simulation/report</code>: the full tabular simulation report as JSON</li>
-<li><code>ui://idfkit/peak-loads-viewer.html</code>: companion MCP Apps viewer for peak-load analysis</li>
-<li><code>ui://idfkit/report-viewer.html</code>: companion MCP Apps viewer for the full tabular report</li>
 </ul>
+<p>Unmet hours: <code>total_unmet_heating_hours</code> and <code>total_unmet_cooling_hours</code> come from EnergyPlus's
+<code>Facility</code> row of the SystemSummary "Time Setpoint Not Met" table, which counts an hour once when
+one or more zones is unmet, and use the occupied-hour columns when EnergyPlus reports them.
+ASHRAE 90.1 G3.1.2.3 allows 300 hours in which any zone is unmet for heating <em>or</em> cooling.
+EnergyPlus reports the two separately, so that combined count is only bounded:
+<code>unmet_hours_combined_min</code> (the larger) and <code>unmet_hours_combined_max</code> (the sum). The
+<code>high_unmet_hours</code> flag fires when the lower bound passes 300, and <code>unmet_hours_may_exceed_limit</code>
+when only the upper bound does.</p>
+<p><code>run_simulation</code> adds <code>AnnualBuildingUtilityPerformanceSummary</code>, <code>EnvelopeSummary</code>,
+<code>InputVerificationandResultsSummary</code>, <code>SensibleHeatGainSummary</code>, <code>SystemSummary</code> and
+<code>HVACSizingSummary</code> to <code>Output:Table:SummaryReports</code> for the run, so envelope U-factors, SHGC and
+the window-to-wall ratio by orientation can always be read with <code>query_simulation_table</code>.
+- <code>idfkit://simulation/peak-loads</code>: the same peak-load QA/QC analysis returned by <code>analyze_peak_loads</code>
+- <code>idfkit://simulation/report</code>: the full tabular simulation report as JSON
+- <code>ui://idfkit/peak-loads-viewer.html</code>: companion MCP Apps viewer for peak-load analysis
+- <code>ui://idfkit/report-viewer.html</code>: companion MCP Apps viewer for the full tabular report</p>
 <h2 id="simulation-workflow">Simulation Workflow<a class="headerlink" href="#simulation-workflow" title="Permanent link">&para;</a></h2>
 <ol>
 <li><code>download_weather_file</code> or provide <code>weather_file</code></li>

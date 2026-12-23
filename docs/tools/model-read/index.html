@@ -2174,12 +2174,16 @@ resulting IDF into active server state.</p>
 <p>Returns a typed summary of one zone, or all zones when <code>zone_name</code> is omitted.</p>
 <p>Highlights:</p>
 <ul>
-<li>floor area, volume, and ceiling height derived from geometry when surfaces exist</li>
-<li>surface counts for walls, floors, roofs, ceilings, windows, doors, and other surfaces</li>
+<li>floor area, volume, and ceiling height derived from <code>BuildingSurface:Detailed</code> vertices (none for a zone built only from simplified surfaces)</li>
+<li>surface counts for walls, floors, roofs, ceilings, windows, doors, and other surfaces, covering both detailed and simplified surface and fenestration objects</li>
 <li>unique construction names referenced by zone surfaces</li>
 <li>schedule names referenced by objects tied to that zone</li>
 <li>HVAC connection names and thermostat controls associated with the zone</li>
 </ul>
+<p>It returns no surface areas, orientations, U-factors, window-to-wall ratios or internal loads.
+After a run, <code>query_simulation_table</code> reads those from <code>EnvelopeSummary</code> and
+<code>InputVerificationandResultsSummary</code>; loads are on <code>People</code>, <code>Lights</code> and <code>ElectricEquipment</code>
+(<code>list_objects(..., include_all_fields=True)</code>).</p>
 <p>Parameters:</p>
 <ul>
 <li><code>zone_name</code>: optional zone name; omit to summarize every zone in the model</li>

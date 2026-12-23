@@ -2057,13 +2057,16 @@
 <p>Runs domain-level pre-simulation QA that catches issues schema validation does not.</p>
 <p>Checks include:</p>
 <ul>
-<li>zones with no <code>BuildingSurface:Detailed</code> surfaces</li>
-<li>missing required control objects such as <code>Version</code>, <code>Building</code>, <code>Timestep</code>, <code>RunPeriod</code>, and <code>SimulationControl</code></li>
+<li>zones with no heat-transfer surfaces, whether <code>BuildingSurface:Detailed</code> or simplified (<code>Wall:Exterior</code>, <code>Floor:Detailed</code>, <code>Roof</code>, ...)</li>
+<li>missing required singleton objects such as <code>Version</code>, <code>Building</code>, <code>Timestep</code>, <code>RunPeriod</code>, and <code>SimulationControl</code></li>
 <li>orphan schedules that are defined but never referenced</li>
 <li>non-reciprocal surface boundary-condition pairs</li>
 <li>fenestration surfaces with missing host surfaces</li>
 <li><code>ZoneHVAC:EquipmentConnections</code> rows that reference missing zones</li>
 </ul>
+<p>It does not check HVAC topology: branches, nodes, connectors, setpoint managers and controllers
+are not inspected, and <code>validate_model</code> cannot see a mistyped node name because node fields are
+plain strings. A design-day <code>run_simulation</code> is the check for loop connectivity.</p>
 <h2 id="recommended-gate">Recommended Gate<a class="headerlink" href="#recommended-gate" title="Permanent link">&para;</a></h2>
 <p>Run after any mutation batch:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>validate_model(check_references=true)
