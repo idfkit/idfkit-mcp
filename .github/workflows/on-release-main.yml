@@ -113,6 +113,10 @@ jobs:
           # Copy built docs into /docs subdirectory
           mkdir -p docs
           cp -r ../site/. docs/
+          # GitHub Pages publishes from /docs, so CNAME must live there too.
+          # Without it the custom domain is cleared on each release, as
+          # deploy-docs.yml already records.
+          cp ../gh-pages-extra/CNAME docs/CNAME
           touch .nojekyll
 
           git config user.name "github-actions[bot]"
