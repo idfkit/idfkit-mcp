@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-23
+
 ### Added
 
 - `query_timeseries` and `export_timeseries` accept `environment="all"`, which reads the sizing
@@ -20,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server requires idfkit 1.4.1. `remove_object` and `remove_objects` now unlink the objects
+  they delete from the model, so a removed object no longer keeps renaming the objects that
+  named it. The release's other changes, `CORE_PERIMETER` zoning of concave footprints and
+  `doc.add(obj)` refusing an existing object, reach no tool. Tool output is unchanged.
 - The server requires idfkit 1.3.0, the final release of the 1.3.0rc2 it previously pinned. Its
   changes in behaviour reach `view_schedules`: schedule values now match EnergyPlus's
   `Schedule Value` exactly, so interpolated schedules and `Schedule:File` display slightly
@@ -310,7 +316,8 @@ Initial public release.
 - Session persistence across server restarts.
 - PyPI trusted publishing (OIDC) for releases.
 
-[unreleased]: https://github.com/idfkit/idfkit-mcp/compare/v0.12.1...HEAD
+[unreleased]: https://github.com/idfkit/idfkit-mcp/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/idfkit/idfkit-mcp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/idfkit/idfkit-mcp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/idfkit/idfkit-mcp/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/idfkit/idfkit-mcp/compare/v0.11.0...v0.11.1
